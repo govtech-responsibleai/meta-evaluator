@@ -41,3 +41,7 @@ examples/*
 # Logs
 **/logs/*
 !**/logs/.gitkeep
+
+# AI assistant config
+.claude/
+.codex/
