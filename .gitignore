@@ -30,6 +30,7 @@ site/
 # Ignore all examples except tracked ones
 examples/*
 !examples/rejection/
+!examples/alt-test/
 !examples/rabakbench/run_evaluation.py
 !examples/rabakbench/run_human_annotation.py
 
