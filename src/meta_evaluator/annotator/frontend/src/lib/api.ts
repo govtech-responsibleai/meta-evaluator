@@ -7,14 +7,32 @@ const authHeaders: Record<string, string> = token
   ? { Authorization: `Bearer ${token}` }
   : {};
 
+/**
+ * Turn an error response's `detail` into readable text. FastAPI sends a
+ * string for HTTPException, and a list of `{ msg }` objects for a request
+ * validation error (422), where Pydantic puts "Value error, " before the
+ * message of a custom validator.
+ */
+function errorMessage(detail: unknown, fallback: string): string {
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => (item as { msg?: unknown })?.msg)
+      .filter((msg): msg is string => typeof msg === "string" && msg !== "")
+      .map((msg) => msg.replace(/^Value error, /, ""));
+    if (messages.length > 0) return messages.join(" ");
+  }
+  return fallback;
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(`${BASE}${path}`, {
     headers: { "Content-Type": "application/json", ...authHeaders },
     ...options,
   });
   if (!resp.ok) {
-    const detail = await resp.json().catch(() => ({ detail: resp.statusText }));
-    throw new Error(detail.detail || resp.statusText);
+    const body = await resp.json().catch(() => ({ detail: resp.statusText }));
+    throw new Error(errorMessage(body?.detail, resp.statusText));
   }
   return resp.json();
 }
