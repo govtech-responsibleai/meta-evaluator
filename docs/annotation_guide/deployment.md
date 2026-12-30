@@ -12,6 +12,12 @@ evaluator = MetaEvaluator(project_dir="my_project", load=True)
 evaluator.launch_annotator(port=8000)  # Access at http://localhost:8000
 ```
 
+By default, the server binds to `127.0.0.1`, so only your own machine can connect. The annotation API has no authentication. To let other machines on your network connect, pass `host="0.0.0.0"`. Do this only on a network that you trust.
+
+```python
+evaluator.launch_annotator(port=8000, host="0.0.0.0")
+```
+
 ## Remote Access with ngrok
 Share your annotation interface with remote annotators via public URL.
 
@@ -39,7 +45,7 @@ If you wish to share your annotation interface with remote annotators and your d
 
 **How it works:**
 
-ngrok creates a tunnel from a public URL (e.g., `https://abc123.ngrok.io`) to your local machine. Remote annotators can access the interface through this URL without needing VPN or complex network setup.
+ngrok creates a tunnel from a public URL (e.g., `https://abc123.ngrok.io`) to your local machine. Remote annotators can access the interface through this URL without needing VPN or complex network setup. In ngrok mode, the server always binds to `127.0.0.1`, and the `host` argument is ignored.
 
 !!! warning "Data Security"
     **Only use ngrok if your data is not classified.** ngrok creates a publicly accessible URL that exposes your local annotation interface to the internet. Anyone with the URL can access your interface. 
@@ -99,6 +105,17 @@ Ensure you have downloaded the Docker templates above and are in the directory c
 
     Create your `run_annotation.py` script to load your task/data and launch the annotator. See the [Annotation Guide](annotation.md) on how to set up the script.
 
+    Inside a container, the annotator must listen on all interfaces, or the Docker port mapping cannot reach it. Pass `host="0.0.0.0"` to `launch_annotator`. The `Dockerfile`, `Dockerfile.airbase`, and `docker-compose.yml` templates set the `ANNOTATOR_HOST` environment variable to `0.0.0.0`, so your script can read it:
+
+    ```python
+    import os
+
+    evaluator.launch_annotator(
+        port=int(os.environ.get("PORT", 8000)),
+        host=os.environ.get("ANNOTATOR_HOST"),
+    )
+    ```
+
 2.  **Build and run:**
 
     ```bash
@@ -130,7 +147,7 @@ Ensure you have downloaded the Docker templates above and are in the directory c
 
 3.  **Prepare and upload your script and data:**
 
-    Create your `run_annotation.py` script to load your task/data and launch the annotator. See the [Annotation Guide](annotation.md) on how to set up the script.
+    Create your `run_annotation.py` script to load your task/data and launch the annotator. See the [Annotation Guide](annotation.md) on how to set up the script. As for a local machine, pass `host="0.0.0.0"` (or `host=os.environ.get("ANNOTATOR_HOST")`) to `launch_annotator`, so that the container's port mapping can reach the server.
 
     ```bash
     scp run_annotation.py data.csv user@server-ip:~/workspace/

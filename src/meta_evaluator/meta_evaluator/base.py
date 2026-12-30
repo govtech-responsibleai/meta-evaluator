@@ -673,6 +673,7 @@ class MetaEvaluator(JudgesMixin, ScoringMixin):
         port: int | None = None,
         use_ngrok: bool = False,
         traffic_policy_file: str | None = None,
+        host: str | None = None,
     ) -> None:
         """Launch the annotation interface.
 
@@ -681,6 +682,11 @@ class MetaEvaluator(JudgesMixin, ScoringMixin):
             use_ngrok: Whether to use ngrok to expose the interface to the internet.
             traffic_policy_file: Optional path to an ngrok traffic policy file.
                 Only used when use_ngrok=True.
+            host: Optional network interface for the server to bind to. If None,
+                uses "127.0.0.1", so only this machine can connect. Pass "0.0.0.0"
+                to accept connections from other machines, for example when the
+                annotator runs inside a Docker container. Ignored when
+                use_ngrok=True, because ngrok connects through 127.0.0.1.
 
         Raises:
             EvalTaskNotFoundError: If the evaluation task is not set.
@@ -699,6 +705,7 @@ class MetaEvaluator(JudgesMixin, ScoringMixin):
             eval_task=self.eval_task,
             annotations_dir=str(self.paths.annotations),
             port=port,
+            host=host,
         )
 
         launcher.launch(use_ngrok=use_ngrok, traffic_policy_file=traffic_policy_file)

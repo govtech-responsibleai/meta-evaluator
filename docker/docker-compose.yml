@@ -8,6 +8,9 @@
 # 3. Update the 'dockerfile' path if using a different Dockerfile (e.g., Dockerfile.airbase)
 # 4. Update the 'command' to run your specific annotation script
 # 6. (Optional) Set PORT environment variable to customize the port (defaults to 8501)
+# 7. In your script, pass host="0.0.0.0" to launch_annotator (or read ANNOTATOR_HOST,
+#    which is set below). The annotator binds to 127.0.0.1 by default, and the
+#    port mapping cannot reach a server that only listens inside the container.
 
 services:
   annotation:
@@ -21,6 +24,7 @@ services:
     # Environment variables
     environment:
       - PORT=${PORT:-8501}  # Defaults to 8501. To change, set PORT=8080 directly.
+      - ANNOTATOR_HOST=0.0.0.0  # Listen on all container interfaces for the port mapping
 
     # Port mapping: host:container
     ports:
