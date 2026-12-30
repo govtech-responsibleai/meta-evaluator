@@ -11,12 +11,12 @@ from datetime import datetime
 import polars as pl
 
 from meta_evaluator.annotator.api.schemas import (
-    MAX_ANNOTATOR_NAME_LENGTH,
     CreateSessionResponse,
     ExportResponse,
     ProgressResponse,
     SampleResponse,
     SubmitAnnotationResponse,
+    is_annotator_name_too_long,
 )
 from meta_evaluator.annotator.exceptions import (
     AnnotationValidationError,
@@ -53,13 +53,13 @@ def _validate_annotator_name(annotator_name: str) -> None:
 
     Raises:
         ValueError: If annotator_name is blank or contains path separators or NUL bytes.
-        AnnotatorNameTooLongError: If annotator_name is longer than
-            MAX_ANNOTATOR_NAME_LENGTH characters.
+        AnnotatorNameTooLongError: If annotator_name is larger than
+            MAX_ANNOTATOR_NAME_BYTES in UTF-8.
     """
     if not annotator_name or not annotator_name.strip():
         raise ValueError("Annotator name cannot be empty")
-    if len(annotator_name) > MAX_ANNOTATOR_NAME_LENGTH:
-        raise AnnotatorNameTooLongError(MAX_ANNOTATOR_NAME_LENGTH)
+    if is_annotator_name_too_long(annotator_name):
+        raise AnnotatorNameTooLongError()
     if "/" in annotator_name or "\\" in annotator_name or "\x00" in annotator_name:
         raise ValueError("Annotator name cannot contain path separators or NUL bytes")
 

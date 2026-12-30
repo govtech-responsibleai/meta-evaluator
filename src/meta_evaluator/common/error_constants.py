@@ -1,5 +1,8 @@
 """Centralized error message constants used across the meta_evaluator package."""
 
+# Annotator name error messages
+ANNOTATOR_NAME_TOO_LONG_MSG = "Annotator name is too long. Use a shorter name."
+
 # File-related error messages
 STATE_FILE_NOT_FOUND_MSG = "State file not found"
 INVALID_JSON_STRUCTURE_MSG = "Invalid JSON structure in state file"

@@ -93,15 +93,31 @@ class TestCreateSession:
         with pytest.raises(ValueError):
             store.create_session(bad_name)
 
-    def test_create_session_accepts_name_at_max_length(self, store):
-        """A name of 100 characters is accepted."""
-        info = store.create_session("a" * 100)
-        assert info.run_id.startswith("annotation_run_")
+    @pytest.mark.parametrize(
+        "name",
+        ["a" * 90, "1" + "a" * 89, "中" * 30],
+        ids=["ascii", "ascii_with_user_prefix", "chinese"],
+    )
+    def test_name_at_size_limit_is_accepted_and_auto_saves(self, store, tmp_path, name):
+        """A name of 90 UTF-8 bytes is accepted and its auto-save is written."""
+        session = store.create_session(name)
+        result = store.submit_annotation(
+            run_id=session.run_id,
+            sample_index=0,
+            outcomes={"sentiment": "positive", "quality": "high"},
+        )
+        assert result.auto_saved is True
+        annotations_dir = tmp_path / "annotations"
+        assert len(list(annotations_dir.glob("autosave_*.parquet"))) == 1
 
-    def test_create_session_name_over_max_length_raises(self, store):
-        """A name of more than 100 characters is refused."""
-        with pytest.raises(AnnotatorNameTooLongError):
-            store.create_session("a" * 101)
+    @pytest.mark.parametrize("name", ["a" * 91, "中" * 31], ids=["ascii", "chinese"])
+    def test_name_over_size_limit_raises(self, store, name):
+        """A name of more than 90 UTF-8 bytes is refused."""
+        with pytest.raises(
+            AnnotatorNameTooLongError,
+            match=r"^Annotator name is too long\. Use a shorter name\.$",
+        ):
+            store.create_session(name)
 
     def test_sessions_share_sample_ids(self, store):
         """All sessions share one immutable copy of the sample IDs."""

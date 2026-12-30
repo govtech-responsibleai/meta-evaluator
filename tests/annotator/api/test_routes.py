@@ -102,15 +102,21 @@ class TestSessionRoutes:
         resp = client.post("/api/session", json={"annotator_name": bad_name})
         assert resp.status_code == 422
 
-    def test_create_session_accepts_name_at_max_length(self, client):
-        """A name of 100 characters is accepted."""
-        resp = client.post("/api/session", json={"annotator_name": "a" * 100})
+    @pytest.mark.parametrize("name", ["a" * 90, "中" * 30], ids=["ascii", "chinese"])
+    def test_create_session_accepts_name_at_size_limit(self, client, name):
+        """A name of 90 UTF-8 bytes is accepted."""
+        resp = client.post("/api/session", json={"annotator_name": name})
         assert resp.status_code == 200
 
-    def test_create_session_name_over_max_length(self, client):
-        """A name of more than 100 characters returns 422."""
-        resp = client.post("/api/session", json={"annotator_name": "a" * 101})
+    @pytest.mark.parametrize("name", ["a" * 91, "中" * 31], ids=["ascii", "chinese"])
+    def test_create_session_name_over_size_limit(self, client, name):
+        """A name of more than 90 UTF-8 bytes returns 422 with a clear message."""
+        resp = client.post("/api/session", json={"annotator_name": name})
         assert resp.status_code == 422
+        messages = [item["msg"] for item in resp.json()["detail"]]
+        assert messages == [
+            "Value error, Annotator name is too long. Use a shorter name."
+        ]
 
     def test_get_session(self, client):
         """GET /api/session/{run_id} returns session info."""
