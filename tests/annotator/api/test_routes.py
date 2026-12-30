@@ -1,12 +1,17 @@
 """Tests for annotation API routes."""
 
+import ntpath
 import os
+from types import SimpleNamespace
+from typing import Any
 
 import polars as pl
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from meta_evaluator.annotator.api.app import create_app
+from meta_evaluator.annotator.api.routes import export as export_routes
 from meta_evaluator.data import EvalData
 from meta_evaluator.eval_task import EvalTask
 
@@ -228,3 +233,95 @@ class TestExportRoutes:
         data_file = export_resp.json()["data_file"]
         resp = client.get(f"/api/export/download/{data_file}")
         assert resp.status_code == 200
+
+
+def _download_request(annotations_dir: Any) -> Any:
+    """Build a minimal request object for calling download_file directly.
+
+    Args:
+        annotations_dir: Path to the annotations directory.
+
+    Returns:
+        Any: Object with app.state.store._annotations_dir set.
+    """
+    store = SimpleNamespace(_annotations_dir=str(annotations_dir))
+    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(store=store)))
+
+
+def _refuse_file_response(*args: Any, **kwargs: Any) -> Any:
+    """Fail the test if download_file tries to serve a file.
+
+    Args:
+        *args: Ignored positional arguments.
+        **kwargs: Ignored keyword arguments.
+
+    Raises:
+        AssertionError: Always, because the path must be refused.
+    """
+    raise AssertionError("download_file must not serve this path")
+
+
+class TestDownloadContainment:
+    """Tests that download_file serves only files inside annotations_dir."""
+
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            "",
+            ".",
+            "..",
+            "a\x00b",
+            "../outside.txt",
+            "..\\outside.txt",
+            "sub/file.txt",
+            "sub\\file.txt",
+            "C:\\Windows\\win.ini",
+        ],
+    )
+    def test_download_refuses_special_and_separator_names(
+        self, tmp_path, monkeypatch, filename
+    ):
+        """Empty, dot, dot-dot, NUL, and separator names return 404."""
+        annotations_dir = tmp_path / "annotations"
+        annotations_dir.mkdir()
+        monkeypatch.setattr(export_routes, "FileResponse", _refuse_file_response)
+        with pytest.raises(HTTPException) as exc_info:
+            export_routes.download_file(filename, _download_request(annotations_dir))
+        assert exc_info.value.status_code == 404
+
+    def test_download_refuses_drive_qualified_name(self, tmp_path, monkeypatch):
+        """Drive-qualified names return 404 under Windows drive parsing rules."""
+        annotations_dir = tmp_path / "annotations"
+        annotations_dir.mkdir()
+        monkeypatch.setattr(export_routes.os.path, "splitdrive", ntpath.splitdrive)
+        monkeypatch.setattr(export_routes, "FileResponse", _refuse_file_response)
+        with pytest.raises(HTTPException) as exc_info:
+            export_routes.download_file(
+                "C:outside.txt", _download_request(annotations_dir)
+            )
+        assert exc_info.value.status_code == 404
+
+    def test_download_refuses_symlink_outside_dir(self, tmp_path, monkeypatch):
+        """A symlink that resolves outside annotations_dir returns 404."""
+        annotations_dir = tmp_path / "annotations"
+        annotations_dir.mkdir()
+        outside = tmp_path / "outside.txt"
+        outside.write_text("secret")
+        try:
+            (annotations_dir / "link.txt").symlink_to(outside)
+        except OSError:
+            pytest.skip("Symlinks are not available on this system")
+        monkeypatch.setattr(export_routes, "FileResponse", _refuse_file_response)
+        with pytest.raises(HTTPException) as exc_info:
+            export_routes.download_file("link.txt", _download_request(annotations_dir))
+        assert exc_info.value.status_code == 404
+
+    def test_download_refuses_subdirectory(self, tmp_path, monkeypatch):
+        """A subdirectory name inside annotations_dir returns 404."""
+        annotations_dir = tmp_path / "annotations"
+        annotations_dir.mkdir()
+        (annotations_dir / "subdir").mkdir()
+        monkeypatch.setattr(export_routes, "FileResponse", _refuse_file_response)
+        with pytest.raises(HTTPException) as exc_info:
+            export_routes.download_file("subdir", _download_request(annotations_dir))
+        assert exc_info.value.status_code == 404
