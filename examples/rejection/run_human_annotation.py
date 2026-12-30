@@ -60,7 +60,10 @@ def main():
 
     # Launch annotator - use PORT environment variable or default
     port = int(os.environ.get("PORT", 8000))
-    evaluator.launch_annotator(port=port)
+    # Bind to 127.0.0.1 unless ANNOTATOR_HOST is set (the Docker images and
+    # docker-compose.yml set it to 0.0.0.0 so port mappings can reach the server).
+    host = os.environ.get("ANNOTATOR_HOST")
+    evaluator.launch_annotator(port=port, host=host)
 
 
 if __name__ == "__main__":

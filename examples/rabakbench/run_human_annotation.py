@@ -8,6 +8,7 @@ is a single fixed-length ordered vector carried end to end.
 """
 
 import logging
+import os
 import sys
 
 from meta_evaluator.data import DataLoader, EvalData
@@ -89,8 +90,10 @@ def main():
     evaluator.add_eval_task(eval_task, overwrite=True)
     evaluator.add_data(eval_data, overwrite=True)
 
-    # Launch annotator
-    evaluator.launch_annotator(port=8000, use_ngrok=False)
+    # Launch annotator. Bind to 127.0.0.1 unless ANNOTATOR_HOST is set (the
+    # Docker images set it to 0.0.0.0 so that the port mapping can reach the server).
+    host = os.environ.get("ANNOTATOR_HOST")
+    evaluator.launch_annotator(port=8000, use_ngrok=False, host=host)
 
 
 if __name__ == "__main__":

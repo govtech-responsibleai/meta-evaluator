@@ -1,6 +1,9 @@
 # Dockerfile for running the MetaEvaluator with all dependencies pre-installed.
 
 FROM python:3.13-slim
+# The annotator binds to 127.0.0.1 by default. Inside a container it must listen
+# on all interfaces so port mappings can reach the server.
+ENV ANNOTATOR_HOST=0.0.0.0
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \

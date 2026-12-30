@@ -15,6 +15,8 @@ from meta_evaluator.eval_task import EvalTask
 logger = logging.getLogger(__name__)
 
 _DEFAULT_PORT = 8000
+_DEFAULT_HOST = "127.0.0.1"
+_NGROK_HOST = "127.0.0.1"
 
 
 class AnnotationLauncher:
@@ -26,6 +28,7 @@ class AnnotationLauncher:
         eval_task: EvalTask,
         annotations_dir: str,
         port: int | None = None,
+        host: str | None = None,
     ):
         """Initialize the launcher.
 
@@ -34,11 +37,17 @@ class AnnotationLauncher:
             eval_task: Task configuration.
             annotations_dir: Directory to save annotations.
             port: Optional port number for the server.
+            host: Optional network interface for the server to bind to.
+                Defaults to "127.0.0.1" (this machine only). Pass "0.0.0.0"
+                to accept connections from other machines, for example when
+                the server runs inside a Docker container. Ignored when the
+                server is exposed through ngrok, which always uses 127.0.0.1.
         """
         self.eval_task = eval_task
         self.eval_data = eval_data
         self.annotations_dir = annotations_dir
         self.port = port or _DEFAULT_PORT
+        self.host = host or _DEFAULT_HOST
 
         os.makedirs(self.annotations_dir, exist_ok=True)
 
@@ -122,8 +131,8 @@ class AnnotationLauncher:
         if use_ngrok:
             self._launch_with_ngrok(app, traffic_policy_file)
         else:
-            logger.info(f"Starting annotation server on port {self.port}")
-            uvicorn.run(app, host="0.0.0.0", port=self.port)
+            logger.info(f"Starting annotation server on {self.host}:{self.port}")
+            uvicorn.run(app, host=self.host, port=self.port)
 
     def _launch_with_ngrok(self, app, traffic_policy_file: str | None) -> None:  # type: ignore[type-arg]
         """Launch with ngrok tunnel.
@@ -136,7 +145,7 @@ class AnnotationLauncher:
 
         server_thread = threading.Thread(
             target=uvicorn.run,
-            kwargs={"app": app, "host": "0.0.0.0", "port": self.port},
+            kwargs={"app": app, "host": _NGROK_HOST, "port": self.port},
             daemon=True,
         )
         server_thread.start()
