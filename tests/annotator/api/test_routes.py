@@ -96,6 +96,12 @@ class TestSessionRoutes:
         resp = client.post("/api/session", json={"annotator_name": ""})
         assert resp.status_code == 422
 
+    @pytest.mark.parametrize("bad_name", ["../escaped", "a/b", "a\\b", "a\x00b"])
+    def test_create_session_invalid_name_characters(self, client, bad_name):
+        """Names with path separators or NUL bytes return 422."""
+        resp = client.post("/api/session", json={"annotator_name": bad_name})
+        assert resp.status_code == 422
+
     def test_get_session(self, client):
         """GET /api/session/{run_id} returns session info."""
         create_resp = client.post("/api/session", json={"annotator_name": "Bob"})

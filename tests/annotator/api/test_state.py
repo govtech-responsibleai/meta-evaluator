@@ -6,6 +6,7 @@ import polars as pl
 import pytest
 
 from meta_evaluator.annotator.api.state import SessionStore
+from meta_evaluator.annotator.exceptions import SaveError
 from meta_evaluator.data import EvalData
 from meta_evaluator.eval_task import EvalTask
 
@@ -79,6 +80,14 @@ class TestCreateSession:
         """Whitespace-only name raises ValueError."""
         with pytest.raises(ValueError):
             store.create_session("   ")
+
+    @pytest.mark.parametrize(
+        "bad_name", ["../escaped", "a/b", "a\\b", "..\\escaped", "a\x00b"]
+    )
+    def test_create_session_invalid_characters_raises(self, store, bad_name):
+        """Names with path separators or NUL bytes raise ValueError."""
+        with pytest.raises(ValueError):
+            store.create_session(bad_name)
 
 
 class TestGetSession:
@@ -192,6 +201,28 @@ class TestAutoSave:
         assert resumed.resumed is True
         assert resumed.annotated_count == 1
 
+    @pytest.mark.parametrize("other_name", ["*", "H*", "[H]ank", "?ank"])
+    def test_resume_matches_annotator_name_literally(
+        self, store, eval_task, eval_data, tmp_path, other_name
+    ):
+        """A name resumes only the auto-save written for that exact name."""
+        session = store.create_session("Hank")
+        store.submit_annotation(
+            run_id=session.run_id,
+            sample_index=0,
+            outcomes={"sentiment": "positive", "quality": "high"},
+        )
+        store2 = SessionStore(
+            eval_task=eval_task,
+            eval_data=eval_data,
+            annotations_dir=str(tmp_path / "annotations"),
+        )
+        other = store2.create_session(other_name)
+        assert other.resumed is False
+        assert other.annotated_count == 0
+        sample = store2.get_sample(other.run_id, 0)
+        assert sample.previous_annotation is None
+
 
 class TestGetProgress:
     """Tests for progress tracking."""
@@ -241,6 +272,39 @@ class TestExport:
         """Export with unknown run_id raises KeyError."""
         with pytest.raises(KeyError):
             store.export("bad_id", "Nobody")
+
+    @pytest.mark.parametrize("bad_name", ["../../escaped", "a/b", "a\\b", "a\x00b"])
+    def test_export_rejects_invalid_annotator_name(self, store, bad_name):
+        """Export rejects annotator names containing separators or NUL bytes."""
+        session = store.create_session("Kate")
+        for i in range(3):
+            store.submit_annotation(
+                run_id=session.run_id,
+                sample_index=i,
+                outcomes={"sentiment": "positive", "quality": "high"},
+            )
+        with pytest.raises(ValueError):
+            store.export(session.run_id, bad_name)
+
+    @pytest.mark.parametrize(
+        "bad_path", ["../escaped.json", "..\\escaped.json", "a\x00b"]
+    )
+    def test_annotations_path_outside_dir_raises(self, store, bad_path):
+        """Unsafe filenames or paths leaving annotations_dir raise SaveError."""
+        with pytest.raises(SaveError):
+            store._annotations_path(bad_path)
+
+    def test_annotations_path_symlink_outside_dir_raises(self, store, tmp_path):
+        """A symlink inside annotations_dir pointing outside raises SaveError."""
+        annotations_dir = tmp_path / "annotations"
+        outside = tmp_path / "outside.json"
+        outside.write_text("{}")
+        try:
+            (annotations_dir / "link.json").symlink_to(outside)
+        except OSError:
+            pytest.skip("Symlinks are not available on this system")
+        with pytest.raises(SaveError):
+            store._annotations_path("link.json")
 
 
 class TestGetSample:

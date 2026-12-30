@@ -1,6 +1,5 @@
 """In-memory session state manager for annotation API."""
 
-import glob
 import logging
 import os
 import re
@@ -16,12 +15,15 @@ from meta_evaluator.annotator.api.schemas import (
     SampleResponse,
     SubmitAnnotationResponse,
 )
-from meta_evaluator.annotator.exceptions import AnnotationValidationError
+from meta_evaluator.annotator.exceptions import AnnotationValidationError, SaveError
 from meta_evaluator.data import EvalData
 from meta_evaluator.eval_task import EvalTask, MultiLabelSchema
 from meta_evaluator.results import HumanAnnotationResultsBuilder
 
 logger = logging.getLogger(__name__)
+
+
+_RUN_ID_PATTERN = r"annotation_run_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}"
 
 
 def _generate_run_id() -> str:
@@ -33,6 +35,21 @@ def _generate_run_id() -> str:
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     unique_id = str(uuid.uuid4())[:8]
     return f"annotation_run_{timestamp}_{unique_id}"
+
+
+def _validate_annotator_name(annotator_name: str) -> None:
+    """Validate that an annotator name is non-empty and safe in filenames.
+
+    Args:
+        annotator_name: Raw annotator name.
+
+    Raises:
+        ValueError: If annotator_name is blank or contains path separators or NUL bytes.
+    """
+    if not annotator_name or not annotator_name.strip():
+        raise ValueError("Annotator name cannot be empty")
+    if "/" in annotator_name or "\\" in annotator_name or "\x00" in annotator_name:
+        raise ValueError("Annotator name cannot contain path separators or NUL bytes")
 
 
 def _generate_annotator_id(annotator_name: str) -> str:
@@ -118,8 +135,37 @@ class SessionStore:
         assert id_col is not None
         return [str(v) for v in self._eval_data.data[id_col].to_list()]
 
+    def _annotations_path(self, filename: str) -> str:
+        """Resolve a filename to a path directly inside annotations_dir.
+
+        Args:
+            filename: Name of the file to place in the annotations directory.
+
+        Returns:
+            str: Resolved path inside the annotations directory.
+
+        Raises:
+            SaveError: If the filename is unsafe or resolves outside
+                the annotations directory.
+        """
+        if (
+            filename in ("", ".", "..")
+            or "\x00" in filename
+            or "/" in filename
+            or "\\" in filename
+        ):
+            raise SaveError("Path is outside the annotations directory", filename)
+        base = os.path.realpath(self._annotations_dir)
+        filepath = os.path.realpath(os.path.join(base, filename))
+        if os.path.normcase(os.path.dirname(filepath)) != os.path.normcase(base):
+            raise SaveError("Path is outside the annotations directory", filepath)
+        return filepath
+
     def _find_auto_save(self, annotator_name: str) -> str | None:
         """Find existing auto-save file for annotator.
+
+        The annotator name is matched literally, so a name only ever resumes
+        an auto-save that was written for that exact name.
 
         Args:
             annotator_name: Annotator name to search for.
@@ -127,11 +173,22 @@ class SessionStore:
         Returns:
             str | None: Path to most recent auto-save, or None.
         """
-        pattern = os.path.join(
-            self._annotations_dir,
-            f"autosave_*_*_{annotator_name}_data.parquet",
+        if not os.path.isdir(self._annotations_dir):
+            return None
+        annotator_id = _generate_annotator_id(annotator_name)
+        pattern = re.compile(
+            rf"autosave_{_RUN_ID_PATTERN}_"
+            + re.escape(annotator_id)
+            + "_"
+            + re.escape(annotator_name)
+            + r"_data\.parquet"
         )
-        matching = glob.glob(pattern)
+        matching = [
+            os.path.join(self._annotations_dir, entry)
+            for entry in os.listdir(self._annotations_dir)
+            if pattern.fullmatch(entry)
+            and os.path.isfile(os.path.join(self._annotations_dir, entry))
+        ]
         if matching:
             return max(matching, key=os.path.getmtime)
         return None
@@ -147,9 +204,8 @@ class SessionStore:
             return
         row_dicts = [row.model_dump() for row in results.values()]
         df = pl.DataFrame(row_dicts)
-        filepath = os.path.join(
-            self._annotations_dir,
-            f"autosave_{session.run_id}_{session.annotator_id}_{session.annotator_name}_data.parquet",
+        filepath = self._annotations_path(
+            f"autosave_{session.run_id}_{session.annotator_id}_{session.annotator_name}_data.parquet"
         )
         df.write_parquet(filepath)
 
@@ -161,12 +217,8 @@ class SessionStore:
 
         Returns:
             CreateSessionResponse: Session info.
-
-        Raises:
-            ValueError: If annotator_name is empty.
         """
-        if not annotator_name or not annotator_name.strip():
-            raise ValueError("Annotator name cannot be empty")
+        _validate_annotator_name(annotator_name)
 
         run_id = _generate_run_id()
         annotator_id = _generate_annotator_id(annotator_name)
@@ -409,6 +461,8 @@ class SessionStore:
 
         results = session.builder.complete()
 
+        _validate_annotator_name(annotator_name)
+
         metadata_filename = (
             f"{session.run_id}_{session.annotator_id}_{annotator_name}_metadata.json"
         )
@@ -416,8 +470,9 @@ class SessionStore:
             f"{session.run_id}_{session.annotator_id}_{annotator_name}_data.parquet"
         )
 
+        self._annotations_path(data_filename)
         results.save_state(
-            state_file=os.path.join(self._annotations_dir, metadata_filename),
+            state_file=self._annotations_path(metadata_filename),
             data_format="parquet",
             data_filename=data_filename,
         )

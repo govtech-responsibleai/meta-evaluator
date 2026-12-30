@@ -1,6 +1,6 @@
 """Pydantic request/response models for annotation API."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from meta_evaluator.eval_task import MultiLabelSchema
 
@@ -9,6 +9,28 @@ class CreateSessionRequest(BaseModel):
     """Request to create a new annotation session."""
 
     annotator_name: str = Field(..., min_length=1)
+
+    @field_validator("annotator_name")
+    @classmethod
+    def validate_annotator_name(cls, value: str) -> str:
+        """Reject empty names and names with path separators or NUL bytes.
+
+        Args:
+            value: Requested annotator name.
+
+        Returns:
+            str: Validated annotator name.
+
+        Raises:
+            ValueError: If value is blank or contains forward slashes, backslashes, or NUL bytes.
+        """
+        if not value or not value.strip():
+            raise ValueError("Annotator name cannot be empty")
+        if "/" in value or "\\" in value or "\x00" in value:
+            raise ValueError(
+                "Annotator name cannot contain path separators or NUL bytes"
+            )
+        return value
 
 
 class CreateSessionResponse(BaseModel):

@@ -21,7 +21,7 @@ const progress: Progress = {
 };
 
 describe("Navigation", () => {
-  it("shows sample count in queue", () => {
+  it("shows the sample position", () => {
     render(
       <Navigation
         sample={sample}
@@ -30,10 +30,10 @@ describe("Navigation", () => {
         onNext={vi.fn()}
       />,
     );
-    expect(screen.getByText(/\/ 5 in queue/)).toBeInTheDocument();
+    expect(screen.getByText("Sample 2 of 5")).toBeInTheDocument();
   });
 
-  it("shows done count", () => {
+  it("shows the completed count", () => {
     render(
       <Navigation
         sample={sample}
@@ -42,7 +42,7 @@ describe("Navigation", () => {
         onNext={vi.fn()}
       />,
     );
-    expect(screen.getByText(/2 done today/)).toBeInTheDocument();
+    expect(screen.getByText("2 / 5 completed")).toBeInTheDocument();
   });
 
   it("disables previous on first sample", () => {

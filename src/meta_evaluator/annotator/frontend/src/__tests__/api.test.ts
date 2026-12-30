@@ -60,3 +60,47 @@ describe("api base + token resolution", () => {
     );
   });
 });
+
+describe("api error messages", () => {
+  function mockErrorOnce(body: unknown, statusText = "Error") {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        statusText,
+        json: async () => body,
+      }),
+    );
+  }
+
+  it("shows a string detail as is", async () => {
+    mockErrorOnce({ detail: "Session not found" }, "Not Found");
+    const api = await loadApiWith("/");
+    await expect(api.getTask()).rejects.toThrow("Session not found");
+  });
+
+  it("shows the messages of a validation error list", async () => {
+    mockErrorOnce(
+      {
+        detail: [
+          {
+            type: "value_error",
+            loc: ["body", "annotator_name"],
+            msg: "Value error, Annotator name cannot contain path separators or NUL bytes",
+          },
+        ],
+      },
+      "Unprocessable Entity",
+    );
+    const api = await loadApiWith("/");
+    await expect(api.createSession("R/D")).rejects.toThrow(
+      /^Annotator name cannot contain path separators or NUL bytes$/,
+    );
+  });
+
+  it("falls back to the status text when the body has no detail", async () => {
+    mockErrorOnce({}, "Internal Server Error");
+    const api = await loadApiWith("/");
+    await expect(api.getTask()).rejects.toThrow("Internal Server Error");
+  });
+});
