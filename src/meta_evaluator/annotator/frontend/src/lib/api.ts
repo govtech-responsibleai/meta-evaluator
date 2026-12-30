@@ -25,6 +25,34 @@ function errorMessage(detail: unknown, fallback: string): string {
   return fallback;
 }
 
+/** The 404 detail that the backend sends when a session is not in memory. */
+export const SESSION_NOT_FOUND_DETAIL = "Session not found";
+
+/** An error response from the API, with its HTTP status and raw detail. */
+export class ApiError extends Error {
+  status: number;
+  detail: unknown;
+
+  constructor(message: string, status: number, detail: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+/**
+ * True if the error says that the session is not found. The server can
+ * evict an idle session, so the client can create it again by name.
+ */
+export function isSessionNotFound(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    error.detail === SESSION_NOT_FOUND_DETAIL
+  );
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(`${BASE}${path}`, {
     headers: { "Content-Type": "application/json", ...authHeaders },
@@ -32,7 +60,11 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   });
   if (!resp.ok) {
     const body = await resp.json().catch(() => ({ detail: resp.statusText }));
-    throw new Error(errorMessage(body?.detail, resp.statusText));
+    throw new ApiError(
+      errorMessage(body?.detail, resp.statusText),
+      resp.status,
+      body?.detail,
+    );
   }
   return resp.json();
 }

@@ -98,6 +98,22 @@ describe("api error messages", () => {
     );
   });
 
+  it("marks a 404 session not found error for re-creation", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 404,
+        statusText: "Not Found",
+        json: async () => ({ detail: "Session not found" }),
+      }),
+    );
+    const { api, isSessionNotFound } = await import("@/lib/api");
+    const error = await api.getProgress("run1").catch((e: unknown) => e);
+    expect(isSessionNotFound(error)).toBe(true);
+    expect(isSessionNotFound(new Error("Session not found"))).toBe(false);
+  });
+
   it("falls back to the status text when the body has no detail", async () => {
     mockErrorOnce({}, "Internal Server Error");
     const api = await loadApiWith("/");
