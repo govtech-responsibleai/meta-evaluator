@@ -30,6 +30,27 @@ class NameValidationError(AnnotationError):
         super().__init__("Missing annotator name")
 
 
+class AnnotatorNameTooLongError(AnnotationError):
+    """Exception raised when an annotator name is longer than the limit."""
+
+    def __init__(self, max_length: int):
+        """Initialize the exception."""
+        super().__init__(
+            f"Annotator name cannot be longer than {max_length} characters"
+        )
+
+
+class SessionLimitError(AnnotationError):
+    """Exception raised when no session can be evicted to make space."""
+
+    def __init__(self, max_sessions: int):
+        """Initialize the exception."""
+        super().__init__(
+            f"Session limit of {max_sessions} reached and no session can be "
+            "evicted safely. Try again later."
+        )
+
+
 class AnnotationValidationError(AnnotationError):
     """Exception raised when annotation validation fails."""
 

@@ -102,6 +102,16 @@ class TestSessionRoutes:
         resp = client.post("/api/session", json={"annotator_name": bad_name})
         assert resp.status_code == 422
 
+    def test_create_session_accepts_name_at_max_length(self, client):
+        """A name of 100 characters is accepted."""
+        resp = client.post("/api/session", json={"annotator_name": "a" * 100})
+        assert resp.status_code == 200
+
+    def test_create_session_name_over_max_length(self, client):
+        """A name of more than 100 characters returns 422."""
+        resp = client.post("/api/session", json={"annotator_name": "a" * 101})
+        assert resp.status_code == 422
+
     def test_get_session(self, client):
         """GET /api/session/{run_id} returns session info."""
         create_resp = client.post("/api/session", json={"annotator_name": "Bob"})

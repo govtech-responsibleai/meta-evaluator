@@ -5,8 +5,12 @@ import os
 import polars as pl
 import pytest
 
-from meta_evaluator.annotator.api.state import SessionStore
-from meta_evaluator.annotator.exceptions import SaveError
+from meta_evaluator.annotator.api.state import MAX_SESSIONS, SessionStore
+from meta_evaluator.annotator.exceptions import (
+    AnnotatorNameTooLongError,
+    SaveError,
+    SessionLimitError,
+)
 from meta_evaluator.data import EvalData
 from meta_evaluator.eval_task import EvalTask
 
@@ -88,6 +92,142 @@ class TestCreateSession:
         """Names with path separators or NUL bytes raise ValueError."""
         with pytest.raises(ValueError):
             store.create_session(bad_name)
+
+    def test_create_session_accepts_name_at_max_length(self, store):
+        """A name of 100 characters is accepted."""
+        info = store.create_session("a" * 100)
+        assert info.run_id.startswith("annotation_run_")
+
+    def test_create_session_name_over_max_length_raises(self, store):
+        """A name of more than 100 characters is refused."""
+        with pytest.raises(AnnotatorNameTooLongError):
+            store.create_session("a" * 101)
+
+    def test_sessions_share_sample_ids(self, store):
+        """All sessions share one immutable copy of the sample IDs."""
+        first = store._sessions[store.create_session("Alice").run_id]
+        second = store._sessions[store.create_session("Bob").run_id]
+        assert isinstance(first.sample_ids, tuple)
+        assert first.sample_ids is second.sample_ids
+        assert first.builder._expected_ids is second.builder._expected_ids
+
+
+class TestSessionLimit:
+    """Tests for the cap on the number of sessions in memory."""
+
+    def test_default_session_limit(self, store):
+        """A store keeps up to MAX_SESSIONS sessions by default."""
+        assert MAX_SESSIONS == 1000
+        assert store._max_sessions == MAX_SESSIONS
+
+    def test_session_limit_must_be_positive(self, eval_task, eval_data, tmp_path):
+        """A session limit of less than 1 is refused."""
+        with pytest.raises(ValueError):
+            SessionStore(
+                eval_task=eval_task,
+                eval_data=eval_data,
+                annotations_dir=str(tmp_path / "annotations"),
+                max_sessions=0,
+            )
+
+    def test_store_never_holds_more_than_limit(self, capped_session_store):
+        """Creating more sessions than the limit keeps the count at the limit."""
+        for i in range(5):
+            capped_session_store.create_session(f"user{i}")
+        assert len(capped_session_store._sessions) == 2
+
+    def test_never_annotated_sessions_are_evicted_first(
+        self, capped_session_store, complete_annotator_outcomes
+    ):
+        """A full store evicts the oldest session with no saved annotation."""
+        store = capped_session_store
+        annotated = store.create_session("Alice").run_id
+        store.submit_annotation(annotated, 0, complete_annotator_outcomes)
+        empty = store.create_session("Bob").run_id
+        store.get_progress(empty)
+
+        newest = store.create_session("Carol").run_id
+
+        assert set(store._sessions) == {annotated, newest}
+
+    def test_least_recently_used_session_is_evicted_when_all_annotated(
+        self, capped_session_store, complete_annotator_outcomes
+    ):
+        """If every session has saved annotations, the least recently used goes."""
+        store = capped_session_store
+        first = store.create_session("Alice").run_id
+        store.submit_annotation(first, 0, complete_annotator_outcomes)
+        second = store.create_session("Bob").run_id
+        store.submit_annotation(second, 0, complete_annotator_outcomes)
+        store.get_sample(first, 0)
+
+        newest = store.create_session("Carol").run_id
+
+        assert set(store._sessions) == {first, newest}
+
+    def test_evicted_annotator_resumes_saved_annotations(
+        self, capped_session_store, complete_annotator_outcomes
+    ):
+        """An evicted annotator gets their saved annotations back by name."""
+        store = capped_session_store
+        alice = store.create_session("Alice").run_id
+        store.submit_annotation(alice, 1, complete_annotator_outcomes)
+        bob = store.create_session("Bob").run_id
+        store.submit_annotation(bob, 0, complete_annotator_outcomes)
+        store.create_session("Carol")
+
+        with pytest.raises(KeyError):
+            store.get_progress(alice)
+
+        resumed = store.create_session("Alice")
+        assert resumed.resumed is True
+        assert resumed.annotated_count == 1
+        sample = store.get_sample(resumed.run_id, 1)
+        assert sample.previous_annotation == complete_annotator_outcomes
+
+    def test_eviction_writes_unsaved_annotations_to_disk(
+        self, capped_session_store, complete_annotator_outcomes, monkeypatch
+    ):
+        """Eviction saves annotations that the auto-save could not write."""
+        store = capped_session_store
+        alice = store.create_session("Alice").run_id
+        original_auto_save = store._auto_save
+
+        def failing_auto_save(session):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(store, "_auto_save", failing_auto_save)
+        result = store.submit_annotation(alice, 0, complete_annotator_outcomes)
+        assert result.auto_saved is False
+        monkeypatch.setattr(store, "_auto_save", original_auto_save)
+
+        store.create_session("Bob")
+        store.create_session("Carol")
+
+        assert alice not in store._sessions
+        resumed = store.create_session("Alice")
+        assert resumed.resumed is True
+        assert resumed.annotated_count == 1
+
+    def test_full_store_refuses_new_session_if_no_session_can_be_saved(
+        self, capped_session_store, complete_annotator_outcomes, monkeypatch
+    ):
+        """A session whose annotations cannot be saved is never evicted."""
+        store = capped_session_store
+
+        def failing_auto_save(session):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(store, "_auto_save", failing_auto_save)
+        kept = set()
+        for name in ("Alice", "Bob"):
+            run_id = store.create_session(name).run_id
+            store.submit_annotation(run_id, 0, complete_annotator_outcomes)
+            kept.add(run_id)
+
+        with pytest.raises(SessionLimitError):
+            store.create_session("Carol")
+        assert set(store._sessions) == kept
 
 
 class TestGetSession:

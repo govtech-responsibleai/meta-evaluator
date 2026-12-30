@@ -1,29 +1,37 @@
 """In-memory session state manager for annotation API."""
 
+import itertools
 import logging
 import os
 import re
+import threading
 import uuid
 from datetime import datetime
 
 import polars as pl
 
 from meta_evaluator.annotator.api.schemas import (
+    MAX_ANNOTATOR_NAME_LENGTH,
     CreateSessionResponse,
     ExportResponse,
     ProgressResponse,
     SampleResponse,
     SubmitAnnotationResponse,
 )
-from meta_evaluator.annotator.exceptions import AnnotationValidationError, SaveError
+from meta_evaluator.annotator.exceptions import (
+    AnnotationValidationError,
+    AnnotatorNameTooLongError,
+    SaveError,
+    SessionLimitError,
+)
 from meta_evaluator.data import EvalData
 from meta_evaluator.eval_task import EvalTask, MultiLabelSchema
 from meta_evaluator.results import HumanAnnotationResultsBuilder
 
-logger = logging.getLogger(__name__)
-
-
 _RUN_ID_PATTERN = r"annotation_run_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}"
+
+# Maximum number of sessions that a SessionStore keeps in memory.
+MAX_SESSIONS = 1000
 
 
 def _generate_run_id() -> str:
@@ -45,9 +53,13 @@ def _validate_annotator_name(annotator_name: str) -> None:
 
     Raises:
         ValueError: If annotator_name is blank or contains path separators or NUL bytes.
+        AnnotatorNameTooLongError: If annotator_name is longer than
+            MAX_ANNOTATOR_NAME_LENGTH characters.
     """
     if not annotator_name or not annotator_name.strip():
         raise ValueError("Annotator name cannot be empty")
+    if len(annotator_name) > MAX_ANNOTATOR_NAME_LENGTH:
+        raise AnnotatorNameTooLongError(MAX_ANNOTATOR_NAME_LENGTH)
     if "/" in annotator_name or "\\" in annotator_name or "\x00" in annotator_name:
         raise ValueError("Annotator name cannot contain path separators or NUL bytes")
 
@@ -84,7 +96,8 @@ class _Session:
         annotator_id: str,
         annotator_name: str,
         builder: HumanAnnotationResultsBuilder,
-        sample_ids: list[str],
+        sample_ids: tuple[str, ...],
+        created_order: int,
     ):
         """Initialize session.
 
@@ -93,13 +106,19 @@ class _Session:
             annotator_id: Sanitized annotator ID.
             annotator_name: Original annotator name.
             builder: Results builder instance.
-            sample_ids: Ordered list of sample IDs.
+            sample_ids: Ordered sample IDs. All sessions of a store share
+                the same tuple.
+            created_order: Sequence number given when the session was created.
         """
         self.run_id = run_id
         self.annotator_id = annotator_id
         self.annotator_name = annotator_name
         self.builder = builder
         self.sample_ids = sample_ids
+        self.created_order = created_order
+        self.last_used = created_order
+        self.has_saved_annotation = False
+        self.has_unsaved_changes = False
 
 
 class SessionStore:
@@ -110,6 +129,7 @@ class SessionStore:
         eval_task: EvalTask,
         eval_data: EvalData,
         annotations_dir: str,
+        max_sessions: int = MAX_SESSIONS,
     ):
         """Initialize session store.
 
@@ -117,23 +137,96 @@ class SessionStore:
             eval_task: Task configuration.
             eval_data: Evaluation data.
             annotations_dir: Directory for saving annotations.
+            max_sessions: Maximum number of sessions kept in memory. When the
+                store is full, a new session evicts an old one.
+
+        Raises:
+            ValueError: If max_sessions is less than 1.
         """
+        if max_sessions < 1:
+            raise ValueError("max_sessions must be at least 1")
+        self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
         self._eval_task = eval_task
         self._eval_data = eval_data
         self._annotations_dir = annotations_dir
+        self._max_sessions = max_sessions
         self._sessions: dict[str, _Session] = {}
+        self._lock = threading.Lock()
+        self._use_counter = itertools.count()
+
+        id_col = self._eval_data.id_column
+        assert id_col is not None
+        # One immutable copy of the sample IDs, shared by all sessions.
+        self._sample_ids: tuple[str, ...] = tuple(
+            str(v) for v in self._eval_data.data[id_col].to_list()
+        )
+        self._expected_ids: frozenset[str] = frozenset(self._sample_ids)
 
         os.makedirs(self._annotations_dir, exist_ok=True)
 
-    def _get_sample_ids(self) -> list[str]:
-        """Get all sample IDs from eval_data.
+    def _get_session(self, run_id: str) -> _Session | None:
+        """Look up a session and record that it was used.
+
+        Args:
+            run_id: Session run ID.
 
         Returns:
-            list[str]: Ordered sample IDs.
+            _Session | None: The session, or None if not found.
         """
-        id_col = self._eval_data.id_column
-        assert id_col is not None
-        return [str(v) for v in self._eval_data.data[id_col].to_list()]
+        session = self._sessions.get(run_id)
+        if session is not None:
+            session.last_used = next(self._use_counter)
+        return session
+
+    def _flush(self, session: _Session) -> bool:
+        """Write unsaved annotations of a session to its auto-save file.
+
+        Args:
+            session: Session to flush.
+
+        Returns:
+            bool: True if all annotations of the session are on disk.
+        """
+        if not session.has_unsaved_changes:
+            return True
+        try:
+            self._auto_save(session)
+        except Exception as e:
+            self.logger.error(f"Flush of session {session.run_id} failed: {e}")
+            return False
+        session.has_unsaved_changes = False
+        session.has_saved_annotation = True
+        return True
+
+    def _evict_one(self) -> bool:
+        """Remove one session to make space for a new session.
+
+        Sessions that never saved an annotation go first, oldest first. Then
+        the least recently used session goes. A session is evicted only when
+        its annotations are on disk, so its annotator can resume them later.
+
+        Returns:
+            bool: True if a session was evicted. False if no session can be
+                evicted safely.
+        """
+        never_saved = sorted(
+            (s for s in self._sessions.values() if not s.has_saved_annotation),
+            key=lambda s: s.created_order,
+        )
+        saved = sorted(
+            (s for s in self._sessions.values() if s.has_saved_annotation),
+            key=lambda s: s.last_used,
+        )
+        for candidate in never_saved + saved:
+            if not self._flush(candidate):
+                continue
+            del self._sessions[candidate.run_id]
+            self.logger.info(
+                f"Evicted session {candidate.run_id} for annotator "
+                f"{candidate.annotator_id!r} (session limit {self._max_sessions})"
+            )
+            return True
+        return False
 
     def _annotations_path(self, filename: str) -> str:
         """Resolve a filename to a path directly inside annotations_dir.
@@ -217,20 +310,23 @@ class SessionStore:
 
         Returns:
             CreateSessionResponse: Session info.
+
+        Raises:
+            SessionLimitError: If the store is full and no session can be
+                evicted safely.
         """
         _validate_annotator_name(annotator_name)
 
         run_id = _generate_run_id()
         annotator_id = _generate_annotator_id(annotator_name)
-        sample_ids = self._get_sample_ids()
+        sample_ids = self._sample_ids
         required_tasks = self._eval_task.get_required_tasks()
 
-        expected_ids: list[str | int] = list(sample_ids)
         builder = HumanAnnotationResultsBuilder(
             run_id=run_id,
             annotator_id=annotator_id,
             task_schemas=self._eval_task.task_schemas,
-            expected_ids=expected_ids,
+            expected_ids=self._expected_ids,
             required_tasks=required_tasks,
             is_sampled_run=False,
         )
@@ -260,16 +356,21 @@ class SessionStore:
                 resumed = True
                 annotated_count = builder.completed_count
             except Exception as e:
-                logger.warning(f"Failed to load auto-save: {e}")
+                self.logger.warning(f"Failed to load auto-save: {e}")
 
-        session = _Session(
-            run_id=run_id,
-            annotator_id=annotator_id,
-            annotator_name=annotator_name,
-            builder=builder,
-            sample_ids=sample_ids,
-        )
-        self._sessions[run_id] = session
+        with self._lock:
+            while len(self._sessions) >= self._max_sessions:
+                if not self._evict_one():
+                    raise SessionLimitError(self._max_sessions)
+            session = _Session(
+                run_id=run_id,
+                annotator_id=annotator_id,
+                annotator_name=annotator_name,
+                builder=builder,
+                sample_ids=sample_ids,
+                created_order=next(self._use_counter),
+            )
+            self._sessions[run_id] = session
 
         return CreateSessionResponse(
             run_id=run_id,
@@ -288,7 +389,7 @@ class SessionStore:
         Returns:
             CreateSessionResponse | None: Session info or None if not found.
         """
-        session = self._sessions.get(run_id)
+        session = self._get_session(run_id)
         if session is None:
             return None
         return CreateSessionResponse(
@@ -313,7 +414,7 @@ class SessionStore:
             KeyError: If session not found.
             IndexError: If index out of bounds.
         """
-        session = self._sessions.get(run_id)
+        session = self._get_session(run_id)
         if session is None:
             raise KeyError(f"Session not found: {run_id}")
         if index < 0 or index >= len(session.sample_ids):
@@ -375,7 +476,7 @@ class SessionStore:
             IndexError: If index out of bounds.
             AnnotationValidationError: If a multi-label value violates its schema.
         """
-        session = self._sessions.get(run_id)
+        session = self._get_session(run_id)
         if session is None:
             raise KeyError(f"Session not found: {run_id}")
         if sample_index < 0 or sample_index >= len(session.sample_ids):
@@ -401,12 +502,15 @@ class SessionStore:
             annotation_timestamp=datetime.now(),
         )
 
+        session.has_unsaved_changes = True
         auto_saved = False
         try:
             self._auto_save(session)
             auto_saved = True
+            session.has_unsaved_changes = False
+            session.has_saved_annotation = True
         except Exception as e:
-            logger.error(f"Auto-save failed: {e}")
+            self.logger.error(f"Auto-save failed: {e}")
 
         return SubmitAnnotationResponse(
             success=True,
@@ -426,7 +530,7 @@ class SessionStore:
         Raises:
             KeyError: If session not found.
         """
-        session = self._sessions.get(run_id)
+        session = self._get_session(run_id)
         if session is None:
             raise KeyError(f"Session not found: {run_id}")
 
@@ -455,7 +559,7 @@ class SessionStore:
         Raises:
             KeyError: If session not found.
         """
-        session = self._sessions.get(run_id)
+        session = self._get_session(run_id)
         if session is None:
             raise KeyError(f"Session not found: {run_id}")
 

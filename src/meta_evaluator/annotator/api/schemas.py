@@ -4,11 +4,13 @@ from pydantic import BaseModel, Field, field_validator
 
 from meta_evaluator.eval_task import MultiLabelSchema
 
+MAX_ANNOTATOR_NAME_LENGTH = 100
+
 
 class CreateSessionRequest(BaseModel):
     """Request to create a new annotation session."""
 
-    annotator_name: str = Field(..., min_length=1)
+    annotator_name: str = Field(..., min_length=1, max_length=MAX_ANNOTATOR_NAME_LENGTH)
 
     @field_validator("annotator_name")
     @classmethod
