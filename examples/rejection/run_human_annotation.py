@@ -63,7 +63,16 @@ def main():
     # Bind to 127.0.0.1 unless ANNOTATOR_HOST is set (the Docker images and
     # docker-compose.yml set it to 0.0.0.0 so port mappings can reach the server).
     host = os.environ.get("ANNOTATOR_HOST")
-    evaluator.launch_annotator(port=port, host=host)
+    # Host names that the server accepts, as a comma-separated list. This keeps
+    # DNS rebinding protection on when the server binds to 0.0.0.0.
+    allowed_hosts = [
+        h.strip()
+        for h in os.environ.get("ANNOTATOR_ALLOWED_HOSTS", "").split(",")
+        if h.strip()
+    ]
+    evaluator.launch_annotator(
+        port=port, host=host, allowed_hosts=allowed_hosts or None
+    )
 
 
 if __name__ == "__main__":

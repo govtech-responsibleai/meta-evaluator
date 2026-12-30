@@ -11,6 +11,10 @@
 # 7. In your script, pass host="0.0.0.0" to launch_annotator (or read ANNOTATOR_HOST,
 #    which is set below). The annotator binds to 127.0.0.1 by default, and the
 #    port mapping cannot reach a server that only listens inside the container.
+# 8. In your script, also pass allowed_hosts to launch_annotator (or read
+#    ANNOTATOR_ALLOWED_HOSTS below). It lists the host names that annotators use
+#    to reach the server. Without it, the server accepts every Host header and
+#    DNS rebinding protection is off.
 
 services:
   annotation:
@@ -25,6 +29,8 @@ services:
     environment:
       - PORT=${PORT:-8501}  # Defaults to 8501. To change, set PORT=8080 directly.
       - ANNOTATOR_HOST=0.0.0.0  # Listen on all container interfaces for the port mapping
+      # Comma-separated host names that the server accepts, for example localhost,annotate.example.com
+      - ANNOTATOR_ALLOWED_HOSTS=${ANNOTATOR_ALLOWED_HOSTS:-localhost}
 
     # Port mapping: host:container
     ports:

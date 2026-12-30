@@ -1,9 +1,11 @@
 """Tests for annotation launcher."""
 
+import logging
 from unittest.mock import patch
 
 import polars as pl
 import pytest
+from fastapi.testclient import TestClient
 
 from meta_evaluator.annotator.launcher import AnnotationLauncher
 from meta_evaluator.data import EvalData
@@ -135,3 +137,83 @@ class TestAnnotationLauncher:
         )
         with pytest.raises(ValueError):
             launcher.launch(traffic_policy_file="policy.yml")
+
+
+class TestAnnotationLauncherHostCheck:
+    """Tests for the Host header check that stops DNS rebinding."""
+
+    @staticmethod
+    def _status_for(app, host_header: str) -> int:
+        """Send GET /api/task with the given Host header.
+
+        Returns:
+            int: The HTTP status code of the response.
+        """
+        with TestClient(app) as client:
+            return client.get("/api/task", headers={"Host": host_header}).status_code
+
+    def test_loopback_refuses_untrusted_host(self, make_launcher):
+        """With the default loopback bind, an unknown Host header gets HTTP 400."""
+        app = make_launcher().build_app()
+        assert self._status_for(app, "evil.example") == 400
+        assert self._status_for(app, "evil.example:8000") == 400
+
+    @pytest.mark.parametrize("host_header", ["localhost", "127.0.0.1:8000"])
+    def test_loopback_accepts_local_hosts(self, make_launcher, host_header):
+        """With the default loopback bind, localhost and 127.0.0.1 are accepted."""
+        app = make_launcher().build_app()
+        assert self._status_for(app, host_header) == 200
+
+    @pytest.mark.parametrize(
+        "host_header",
+        ["abc123.ngrok-free.app", "abc123.ngrok.app", "abc123.ngrok.io", "localhost"],
+    )
+    def test_ngrok_accepts_ngrok_domains(self, make_launcher, host_header):
+        """In ngrok mode, the ngrok domains and localhost are accepted."""
+        app = make_launcher().build_app(use_ngrok=True)
+        assert self._status_for(app, host_header) == 200
+
+    def test_ngrok_refuses_untrusted_host(self, make_launcher):
+        """In ngrok mode, a Host header outside the allow-list gets HTTP 400."""
+        app = make_launcher(host="0.0.0.0").build_app(use_ngrok=True)
+        assert self._status_for(app, "evil.example") == 400
+
+    def test_ngrok_domains_refused_without_ngrok(self, make_launcher):
+        """Without ngrok, the ngrok domains are not in the allow-list."""
+        app = make_launcher().build_app()
+        assert self._status_for(app, "abc123.ngrok-free.app") == 400
+
+    @pytest.mark.parametrize("bind_host", ["127.0.0.1", "0.0.0.0"])
+    def test_custom_allowed_hosts_accepted(self, make_launcher, bind_host):
+        """Hosts in allowed_hosts are accepted and other hosts are refused."""
+        app = make_launcher(
+            host=bind_host,
+            allowed_hosts=["annotate.example.com", "*.internal.example"],
+        ).build_app()
+        assert self._status_for(app, "annotate.example.com") == 200
+        assert self._status_for(app, "team.internal.example:8000") == 200
+        assert self._status_for(app, "localhost") == 200
+        assert self._status_for(app, "evil.example") == 400
+
+    def test_all_interfaces_without_allowed_hosts_accepts_any_host(
+        self, make_launcher, caplog
+    ):
+        """Binding to 0.0.0.0 without allowed_hosts accepts every host and warns."""
+        with caplog.at_level(
+            logging.WARNING, logger="meta_evaluator.annotator.launcher.launcher"
+        ):
+            app = make_launcher(host="0.0.0.0").build_app()
+        assert self._status_for(app, "evil.example") == 200
+        assert "DNS rebinding protection is off" in caplog.text
+        assert "allowed_hosts" in caplog.text
+
+    def test_launch_serves_app_with_host_check(self, make_launcher):
+        """The app that launch passes to uvicorn has the Host header check."""
+        launcher = make_launcher(port=9999)
+        with (
+            patch.object(launcher, "_is_port_occupied", return_value=False),
+            patch("meta_evaluator.annotator.launcher.launcher.uvicorn.run") as mock_run,
+        ):
+            launcher.launch()
+        app = mock_run.call_args[0][0]
+        assert self._status_for(app, "evil.example") == 400

@@ -1096,6 +1096,7 @@ class TestMetaEvaluatorAnnotator:
             annotations_dir=str(meta_evaluator.paths.annotations),
             port=None,
             host=None,
+            allowed_hosts=None,
         )
         mock_launcher.launch.assert_called_once_with(
             use_ngrok=False, traffic_policy_file=None
@@ -1105,12 +1106,14 @@ class TestMetaEvaluatorAnnotator:
     def test_launch_annotator_forwards_host(
         self, mock_launcher_class, meta_evaluator, sample_eval_data, basic_eval_task
     ):
-        """Test that launch_annotator forwards an explicit host to AnnotationLauncher."""
+        """Test that launch_annotator forwards host and allowed_hosts to the launcher."""
         meta_evaluator.add_data(sample_eval_data)
         meta_evaluator.add_eval_task(basic_eval_task)
         mock_launcher = mock_launcher_class.return_value
 
-        meta_evaluator.launch_annotator(host="0.0.0.0")
+        meta_evaluator.launch_annotator(
+            host="0.0.0.0", allowed_hosts=["annotate.example.com"]
+        )
 
         mock_launcher_class.assert_called_once_with(
             eval_data=sample_eval_data,
@@ -1118,6 +1121,7 @@ class TestMetaEvaluatorAnnotator:
             annotations_dir=str(meta_evaluator.paths.annotations),
             port=None,
             host="0.0.0.0",
+            allowed_hosts=["annotate.example.com"],
         )
         mock_launcher.launch.assert_called_once_with(
             use_ngrok=False, traffic_policy_file=None
