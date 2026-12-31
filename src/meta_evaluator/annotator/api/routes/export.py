@@ -52,11 +52,8 @@ def export_annotations(body: ExportRequest, request: Request) -> ExportResponse:
         HTTPException: 404 if session not found.
     """
     store = request.app.state.store
-    session = store._sessions.get(body.run_id)
-    if session is None:
-        raise HTTPException(status_code=404, detail="Session not found")
     try:
-        return store.export(body.run_id, session.annotator_name)
+        return store.export(body.run_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="Session not found")
 

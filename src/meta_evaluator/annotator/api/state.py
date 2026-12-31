@@ -117,7 +117,6 @@ class _Session:
         self.sample_ids = sample_ids
         self.created_order = created_order
         self.last_used = created_order
-        self.has_saved_annotation = False
         self.has_unsaved_changes = False
 
 
@@ -167,6 +166,8 @@ class SessionStore:
     def _get_session(self, run_id: str) -> _Session | None:
         """Look up a session and record that it was used.
 
+        Callers must hold ``self._lock``.
+
         Args:
             run_id: Session run ID.
 
@@ -180,6 +181,8 @@ class SessionStore:
 
     def _flush(self, session: _Session) -> bool:
         """Write unsaved annotations of a session to its auto-save file.
+
+        Callers must hold ``self._lock``.
 
         Args:
             session: Session to flush.
@@ -195,29 +198,30 @@ class SessionStore:
             self.logger.error(f"Flush of session {session.run_id} failed: {e}")
             return False
         session.has_unsaved_changes = False
-        session.has_saved_annotation = True
         return True
 
     def _evict_one(self) -> bool:
         """Remove one session to make space for a new session.
 
-        Sessions that never saved an annotation go first, oldest first. Then
-        the least recently used session goes. A session is evicted only when
+        Sessions with no annotations go first, oldest first. Then the least
+        recently used annotated session goes. A session is evicted only when
         its annotations are on disk, so its annotator can resume them later.
+
+        Callers must hold ``self._lock``.
 
         Returns:
             bool: True if a session was evicted. False if no session can be
                 evicted safely.
         """
-        never_saved = sorted(
-            (s for s in self._sessions.values() if not s.has_saved_annotation),
+        empty = sorted(
+            (s for s in self._sessions.values() if s.builder.completed_count == 0),
             key=lambda s: s.created_order,
         )
-        saved = sorted(
-            (s for s in self._sessions.values() if s.has_saved_annotation),
+        annotated = sorted(
+            (s for s in self._sessions.values() if s.builder.completed_count > 0),
             key=lambda s: s.last_used,
         )
-        for candidate in never_saved + saved:
+        for candidate in empty + annotated:
             if not self._flush(candidate):
                 continue
             del self._sessions[candidate.run_id]
@@ -333,35 +337,36 @@ class SessionStore:
 
         resumed = False
         annotated_count = 0
-        auto_save_file = self._find_auto_save(annotator_name)
-        if auto_save_file:
-            try:
-                saved_df = pl.read_parquet(auto_save_file)
-                for row in saved_df.iter_rows(named=True):
-                    if row.get("status") == "success":
-                        outcomes = {
-                            k: v
-                            for k, v in row.items()
-                            if k in self._eval_task.task_schemas and v is not None
-                        }
-                        original_id = str(row["original_id"])
-                        if original_id in builder._results:
-                            del builder._results[original_id]
-                        builder.create_success_row(
-                            sample_example_id=row["sample_example_id"],
-                            original_id=original_id,
-                            outcomes=outcomes,
-                            annotation_timestamp=row.get("annotation_timestamp"),
-                        )
-                resumed = True
-                annotated_count = builder.completed_count
-            except Exception as e:
-                self.logger.warning(f"Failed to load auto-save: {e}")
-
         with self._lock:
             while len(self._sessions) >= self._max_sessions:
                 if not self._evict_one():
                     raise SessionLimitError(self._max_sessions)
+
+            auto_save_file = self._find_auto_save(annotator_name)
+            if auto_save_file:
+                try:
+                    saved_df = pl.read_parquet(auto_save_file)
+                    for row in saved_df.iter_rows(named=True):
+                        if row.get("status") == "success":
+                            outcomes = {
+                                k: v
+                                for k, v in row.items()
+                                if k in self._eval_task.task_schemas and v is not None
+                            }
+                            original_id = str(row["original_id"])
+                            if original_id in builder._results:
+                                del builder._results[original_id]
+                            builder.create_success_row(
+                                sample_example_id=row["sample_example_id"],
+                                original_id=original_id,
+                                outcomes=outcomes,
+                                annotation_timestamp=row.get("annotation_timestamp"),
+                            )
+                    resumed = True
+                    annotated_count = builder.completed_count
+                except Exception as e:
+                    self.logger.warning(f"Failed to load auto-save: {e}")
+
             session = _Session(
                 run_id=run_id,
                 annotator_id=annotator_id,
@@ -389,16 +394,17 @@ class SessionStore:
         Returns:
             CreateSessionResponse | None: Session info or None if not found.
         """
-        session = self._get_session(run_id)
-        if session is None:
-            return None
-        return CreateSessionResponse(
-            run_id=session.run_id,
-            annotator_id=session.annotator_id,
-            total_samples=len(session.sample_ids),
-            resumed=False,
-            annotated_count=session.builder.completed_count,
-        )
+        with self._lock:
+            session = self._get_session(run_id)
+            if session is None:
+                return None
+            return CreateSessionResponse(
+                run_id=session.run_id,
+                annotator_id=session.annotator_id,
+                total_samples=len(session.sample_ids),
+                resumed=False,
+                annotated_count=session.builder.completed_count,
+            )
 
     def get_sample(self, run_id: str, index: int) -> SampleResponse:
         """Get sample data at index.
@@ -414,13 +420,24 @@ class SessionStore:
             KeyError: If session not found.
             IndexError: If index out of bounds.
         """
-        session = self._get_session(run_id)
-        if session is None:
-            raise KeyError(f"Session not found: {run_id}")
-        if index < 0 or index >= len(session.sample_ids):
-            raise IndexError(f"Sample index out of bounds: {index}")
+        with self._lock:
+            session = self._get_session(run_id)
+            if session is None:
+                raise KeyError(f"Session not found: {run_id}")
+            if index < 0 or index >= len(session.sample_ids):
+                raise IndexError(f"Sample index out of bounds: {index}")
 
-        sample_id = session.sample_ids[index]
+            sample_id = session.sample_ids[index]
+            total = len(session.sample_ids)
+            previous_annotation = None
+            existing = session.builder._results.get(sample_id)
+            if existing:
+                previous_annotation = {
+                    k: getattr(existing, k)
+                    for k in self._eval_task.task_schemas
+                    if getattr(existing, k, None) is not None
+                }
+
         df = self._eval_data.data
         id_col = self._eval_data.id_column
         assert id_col is not None
@@ -439,18 +456,9 @@ class SessionStore:
             if col in row.columns
         }
 
-        previous_annotation = None
-        existing = session.builder._results.get(sample_id)
-        if existing:
-            previous_annotation = {
-                k: getattr(existing, k)
-                for k in self._eval_task.task_schemas
-                if getattr(existing, k, None) is not None
-            }
-
         return SampleResponse(
             index=index,
-            total=len(session.sample_ids),
+            total=total,
             sample_id=sample_id,
             prompt_data=prompt_data,
             response_data=response_data,
@@ -476,47 +484,47 @@ class SessionStore:
             IndexError: If index out of bounds.
             AnnotationValidationError: If a multi-label value violates its schema.
         """
-        session = self._get_session(run_id)
-        if session is None:
-            raise KeyError(f"Session not found: {run_id}")
-        if sample_index < 0 or sample_index >= len(session.sample_ids):
-            raise IndexError(f"Sample index out of bounds: {sample_index}")
+        with self._lock:
+            session = self._get_session(run_id)
+            if session is None:
+                raise KeyError(f"Session not found: {run_id}")
+            if sample_index < 0 or sample_index >= len(session.sample_ids):
+                raise IndexError(f"Sample index out of bounds: {sample_index}")
 
-        for task_name, value in outcomes.items():
-            schema = self._eval_task.task_schemas.get(task_name)
-            if isinstance(schema, MultiLabelSchema):
-                try:
-                    schema.validate_value(task_name, value)
-                except ValueError as error:
-                    raise AnnotationValidationError(task_name, error) from error
+            for task_name, value in outcomes.items():
+                schema = self._eval_task.task_schemas.get(task_name)
+                if isinstance(schema, MultiLabelSchema):
+                    try:
+                        schema.validate_value(task_name, value)
+                    except ValueError as error:
+                        raise AnnotationValidationError(task_name, error) from error
 
-        sample_id = session.sample_ids[sample_index]
+            sample_id = session.sample_ids[sample_index]
 
-        if sample_id in session.builder._results:
-            del session.builder._results[sample_id]
+            if sample_id in session.builder._results:
+                del session.builder._results[sample_id]
 
-        session.builder.create_success_row(
-            sample_example_id=f"{session.run_id}_{sample_index}",
-            original_id=sample_id,
-            outcomes=outcomes,
-            annotation_timestamp=datetime.now(),
-        )
+            session.builder.create_success_row(
+                sample_example_id=f"{session.run_id}_{sample_index}",
+                original_id=sample_id,
+                outcomes=outcomes,
+                annotation_timestamp=datetime.now(),
+            )
 
-        session.has_unsaved_changes = True
-        auto_saved = False
-        try:
-            self._auto_save(session)
-            auto_saved = True
-            session.has_unsaved_changes = False
-            session.has_saved_annotation = True
-        except Exception as e:
-            self.logger.error(f"Auto-save failed: {e}")
+            session.has_unsaved_changes = True
+            auto_saved = False
+            try:
+                self._auto_save(session)
+                auto_saved = True
+                session.has_unsaved_changes = False
+            except Exception as e:
+                self.logger.error(f"Auto-save failed: {e}")
 
-        return SubmitAnnotationResponse(
-            success=True,
-            annotated_count=session.builder.completed_count,
-            auto_saved=auto_saved,
-        )
+            return SubmitAnnotationResponse(
+                success=True,
+                annotated_count=session.builder.completed_count,
+                auto_saved=auto_saved,
+            )
 
     def get_progress(self, run_id: str) -> ProgressResponse:
         """Get annotation progress.
@@ -530,28 +538,32 @@ class SessionStore:
         Raises:
             KeyError: If session not found.
         """
-        session = self._get_session(run_id)
-        if session is None:
-            raise KeyError(f"Session not found: {run_id}")
+        with self._lock:
+            session = self._get_session(run_id)
+            if session is None:
+                raise KeyError(f"Session not found: {run_id}")
 
-        annotated_ids = set(session.builder._results.keys())
-        incomplete = [
-            i for i, sid in enumerate(session.sample_ids) if sid not in annotated_ids
-        ]
+            annotated_ids = set(session.builder._results.keys())
+            incomplete = [
+                i
+                for i, sid in enumerate(session.sample_ids)
+                if sid not in annotated_ids
+            ]
 
-        return ProgressResponse(
-            run_id=run_id,
-            annotated_count=session.builder.completed_count,
-            total_samples=len(session.sample_ids),
-            incomplete_indices=incomplete,
-        )
+            return ProgressResponse(
+                run_id=run_id,
+                annotated_count=session.builder.completed_count,
+                total_samples=len(session.sample_ids),
+                incomplete_indices=incomplete,
+            )
 
-    def export(self, run_id: str, annotator_name: str) -> ExportResponse:
+    def export(self, run_id: str, annotator_name: str | None = None) -> ExportResponse:
         """Export completed annotations.
 
         Args:
             run_id: Session run ID.
-            annotator_name: Annotator name for file naming.
+            annotator_name: Optional annotator name for file naming. Defaults
+                to the session's annotator name.
 
         Returns:
             ExportResponse: Export result with file paths.
@@ -559,32 +571,36 @@ class SessionStore:
         Raises:
             KeyError: If session not found.
         """
-        session = self._get_session(run_id)
-        if session is None:
-            raise KeyError(f"Session not found: {run_id}")
+        with self._lock:
+            session = self._get_session(run_id)
+            if session is None:
+                raise KeyError(f"Session not found: {run_id}")
 
-        results = session.builder.complete()
+            export_name = (
+                session.annotator_name if annotator_name is None else annotator_name
+            )
+            results = session.builder.complete()
 
-        _validate_annotator_name(annotator_name)
+            _validate_annotator_name(export_name)
 
-        metadata_filename = (
-            f"{session.run_id}_{session.annotator_id}_{annotator_name}_metadata.json"
-        )
-        data_filename = (
-            f"{session.run_id}_{session.annotator_id}_{annotator_name}_data.parquet"
-        )
+            metadata_filename = (
+                f"{session.run_id}_{session.annotator_id}_{export_name}_metadata.json"
+            )
+            data_filename = (
+                f"{session.run_id}_{session.annotator_id}_{export_name}_data.parquet"
+            )
 
-        self._annotations_path(data_filename)
-        results.save_state(
-            state_file=self._annotations_path(metadata_filename),
-            data_format="parquet",
-            data_filename=data_filename,
-        )
+            self._annotations_path(data_filename)
+            results.save_state(
+                state_file=self._annotations_path(metadata_filename),
+                data_format="parquet",
+                data_filename=data_filename,
+            )
 
-        return ExportResponse(
-            metadata_file=metadata_filename,
-            data_file=data_filename,
-            total_count=results.total_count,
-            succeeded_count=results.succeeded_count,
-            error_count=results.error_count,
-        )
+            return ExportResponse(
+                metadata_file=metadata_filename,
+                data_file=data_filename,
+                total_count=results.total_count,
+                succeeded_count=results.succeeded_count,
+                error_count=results.error_count,
+            )

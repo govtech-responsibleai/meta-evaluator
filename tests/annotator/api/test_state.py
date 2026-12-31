@@ -1,6 +1,7 @@
 """Tests for annotation API session state manager."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import polars as pl
 import pytest
@@ -217,13 +218,113 @@ class TestSessionLimit:
         assert result.auto_saved is False
         monkeypatch.setattr(store, "_auto_save", original_auto_save)
 
-        store.create_session("Bob")
+        bob = store.create_session("Bob").run_id
+        store.submit_annotation(bob, 0, complete_annotator_outcomes)
         store.create_session("Carol")
 
         assert alice not in store._sessions
         resumed = store.create_session("Alice")
         assert resumed.resumed is True
         assert resumed.annotated_count == 1
+
+    def test_unsaved_annotated_session_not_evicted_before_empty_session(
+        self, capped_session_store, complete_annotator_outcomes, monkeypatch
+    ):
+        """An annotated session with failed auto-save is kept ahead of an empty one."""
+        store = capped_session_store
+        alice = store.create_session("Alice").run_id
+        original_auto_save = store._auto_save
+
+        def failing_auto_save(session):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(store, "_auto_save", failing_auto_save)
+        result = store.submit_annotation(alice, 0, complete_annotator_outcomes)
+        assert result.auto_saved is False
+        monkeypatch.setattr(store, "_auto_save", original_auto_save)
+
+        bob = store.create_session("Bob").run_id
+        carol = store.create_session("Carol").run_id
+
+        assert bob not in store._sessions
+        assert set(store._sessions) == {alice, carol}
+
+    def test_resumed_session_not_evicted_before_empty_session(
+        self, capped_session_store, complete_annotator_outcomes
+    ):
+        """A resumed session counts as annotated and is kept ahead of an empty one."""
+        store = capped_session_store
+        alice = store.create_session("Alice").run_id
+        store.submit_annotation(alice, 0, complete_annotator_outcomes)
+        bob = store.create_session("Bob").run_id
+        store.submit_annotation(bob, 0, complete_annotator_outcomes)
+        store.create_session("Carol")
+
+        resumed = store.create_session("Alice")
+        assert resumed.resumed is True
+        assert resumed.annotated_count == 1
+
+        dave = store.create_session("Dave").run_id
+        eve = store.create_session("Eve").run_id
+
+        assert dave not in store._sessions
+        assert set(store._sessions) == {resumed.run_id, eve}
+
+    def test_resumed_session_uses_lru_order(
+        self, capped_session_store, complete_annotator_outcomes
+    ):
+        """Reading a sample in a resumed session keeps it ahead of an older session."""
+        store = capped_session_store
+        alice = store.create_session("Alice").run_id
+        store.submit_annotation(alice, 0, complete_annotator_outcomes)
+        bob = store.create_session("Bob").run_id
+        store.submit_annotation(bob, 0, complete_annotator_outcomes)
+        # Evict Alice, annotate Carol, then resume Alice (which evicts Bob).
+        carol = store.create_session("Carol").run_id
+        store.submit_annotation(carol, 0, complete_annotator_outcomes)
+        resumed = store.create_session("Alice")
+        assert resumed.resumed is True
+        assert carol in store._sessions
+        # Touch Carol so resumed Alice is LRU, then touch Alice so Carol is LRU.
+        store.get_sample(carol, 0)
+        store.get_sample(resumed.run_id, 0)
+
+        dave = store.create_session("Dave").run_id
+
+        assert carol not in store._sessions
+        assert set(store._sessions) == {resumed.run_id, dave}
+
+    def test_concurrent_eviction_and_submission_safe(
+        self, capped_session_store, complete_annotator_outcomes
+    ):
+        """Concurrent session creation, eviction, reads, and writes stay consistent."""
+        store = capped_session_store
+        annotations_dir = store._annotations_dir
+        num_samples = len(store._sample_ids)
+
+        def worker(worker_id: int) -> None:
+            for step in range(10):
+                sample_index = step % num_samples
+                info = store.create_session(f"user_{worker_id}_{step % 2}")
+                try:
+                    store.submit_annotation(
+                        info.run_id, sample_index, complete_annotator_outcomes
+                    )
+                    store.get_sample(info.run_id, sample_index)
+                    store.get_progress(info.run_id)
+                except KeyError:
+                    pass
+
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            futures = [executor.submit(worker, i) for i in range(6)]
+            for future in futures:
+                future.result()
+
+        assert len(store._sessions) <= store._max_sessions
+        for entry in os.listdir(annotations_dir):
+            if entry.endswith(".parquet"):
+                df = pl.read_parquet(os.path.join(annotations_dir, entry))
+                assert len(df) >= 1
 
     def test_full_store_refuses_new_session_if_no_session_can_be_saved(
         self, capped_session_store, complete_annotator_outcomes, monkeypatch

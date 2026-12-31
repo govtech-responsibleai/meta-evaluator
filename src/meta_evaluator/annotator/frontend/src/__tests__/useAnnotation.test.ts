@@ -128,4 +128,40 @@ describe("useAnnotation session recovery", () => {
     expect(backend.createdNames).toEqual(["Alice"]);
     expect(result.current.error).toBe("Sample index out of bounds");
   });
+
+  it("shares one session re-creation across concurrent not found errors", async () => {
+    const backend = fakeBackend();
+    const { result } = await startAs("Alice");
+    backend.deadRuns.add("run1");
+
+    const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+    let releaseCreate!: () => void;
+    let createStartedResolve!: () => void;
+    const createStarted = new Promise<void>((resolve) => {
+      createStartedResolve = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (url === "/api/session" && options?.method === "POST") {
+        createStartedResolve();
+        await gate;
+      }
+      return baseFetch(url, options);
+    });
+
+    await act(async () => {
+      const first = result.current.loadSample(0);
+      const second = result.current.loadSample(1);
+      await createStarted;
+      releaseCreate();
+      await Promise.all([first, second]);
+    });
+
+    expect(backend.createdNames).toEqual(["Alice", "Alice"]);
+    expect(result.current.session?.run_id).toBe("run2");
+    expect(result.current.error).toBeNull();
+  });
 });
