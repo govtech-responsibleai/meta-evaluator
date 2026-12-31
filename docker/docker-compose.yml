@@ -32,9 +32,14 @@ services:
       # Comma-separated host names that the server accepts, for example localhost,annotate.example.com
       - ANNOTATOR_ALLOWED_HOSTS=${ANNOTATOR_ALLOWED_HOSTS-localhost}
 
-    # Port mapping: host:container
+    # Port mapping: host_ip:host_port:container_port
+    # The port is published on 127.0.0.1 of the host by default, so only the
+    # host itself can reach it. The annotation API has no authentication. To let
+    # other machines reach it (for example on a server), set ANNOTATOR_PUBLISH_IP
+    # (for example to 0.0.0.0) on purpose, and put an authenticating reverse
+    # proxy or network controls in front of it.
     ports:
-      - "${PORT:-8501}:${PORT:-8501}"
+      - "${ANNOTATOR_PUBLISH_IP:-127.0.0.1}:${PORT:-8501}:${PORT:-8501}"
 
     # Volume mapping: mount current directory to /app/workspace in container
     # This allows the container to access your annotation script and data files

@@ -187,13 +187,18 @@ Ensure you have downloaded the Docker templates above and are in the directory c
     ```
 
 4.  **Build and Run:**
+
+    The `docker-compose.yml` template publishes the port on `127.0.0.1` of the host by default, so only the host itself can reach it. The annotation server has no authentication. To let annotators reach it from other machines, set `ANNOTATOR_PUBLISH_IP` on purpose, and put an authenticating reverse proxy or network controls in front of it.
+
     ```bash
     # Build the image
     docker compose build
 
-    # Run the annotation platform
-    docker compose up
+    # Run the annotation platform and publish the port on all host interfaces
+    ANNOTATOR_PUBLISH_IP=0.0.0.0 docker compose up
     ```
+
+    If a reverse proxy runs on the same host, keep the default `127.0.0.1` and point the proxy at it.
 
 5.  **Access at `http://server-ip:8000`**
 
