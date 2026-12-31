@@ -166,7 +166,14 @@ class TestAnnotationLauncherHostCheck:
 
     @pytest.mark.parametrize(
         "host_header",
-        ["abc123.ngrok-free.app", "abc123.ngrok.app", "abc123.ngrok.io", "localhost"],
+        [
+            "abc123.ngrok-free.app",
+            "abc123.ngrok-free.dev",
+            "abc123.ngrok.app",
+            "abc123.ngrok.dev",
+            "abc123.ngrok.io",
+            "localhost",
+        ],
     )
     def test_ngrok_accepts_ngrok_domains(self, make_launcher, host_header):
         """In ngrok mode, the ngrok domains and localhost are accepted."""
@@ -194,6 +201,20 @@ class TestAnnotationLauncherHostCheck:
         assert self._status_for(app, "team.internal.example:8000") == 200
         assert self._status_for(app, "localhost") == 200
         assert self._status_for(app, "evil.example") == 400
+
+    @pytest.mark.parametrize(
+        "bad_host",
+        [
+            "annotate.example.com:8000",
+            "https://annotate.example.com",
+            "http://localhost:8000",
+            "",
+        ],
+    )
+    def test_invalid_allowed_hosts_raises(self, make_launcher, bad_host):
+        """Entries that are empty or include a scheme or port raise ValueError."""
+        with pytest.raises(ValueError):
+            make_launcher(allowed_hosts=[bad_host])
 
     def test_all_interfaces_without_allowed_hosts_accepts_any_host(
         self, make_launcher, caplog

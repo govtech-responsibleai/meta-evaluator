@@ -30,7 +30,7 @@ services:
       - PORT=${PORT:-8501}  # Defaults to 8501. To change, set PORT=8080 directly.
       - ANNOTATOR_HOST=0.0.0.0  # Listen on all container interfaces for the port mapping
       # Comma-separated host names that the server accepts, for example localhost,annotate.example.com
-      - ANNOTATOR_ALLOWED_HOSTS=${ANNOTATOR_ALLOWED_HOSTS:-localhost}
+      - ANNOTATOR_ALLOWED_HOSTS=${ANNOTATOR_ALLOWED_HOSTS-localhost}
 
     # Port mapping: host:container
     ports:

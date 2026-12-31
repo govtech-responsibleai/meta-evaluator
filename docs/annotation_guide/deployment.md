@@ -26,7 +26,7 @@ evaluator.launch_annotator(
 
 The server checks the `Host` header of each request. It refuses a request for an unknown host with HTTP 400. This stops DNS rebinding attacks, where a malicious web page makes your browser send requests to the annotation server.
 
-The server always accepts `localhost` and `127.0.0.1`. With `use_ngrok=True`, it also accepts `*.ngrok-free.app`, `*.ngrok.app` and `*.ngrok.io`. Use `allowed_hosts` to add the host names or IP addresses that annotators type in the browser to reach the server. A name that starts with `*.` matches all subdomains.
+The server always accepts `localhost` and `127.0.0.1`. With `use_ngrok=True`, it also accepts `*.ngrok-free.app`, `*.ngrok-free.dev`, `*.ngrok.app`, `*.ngrok.dev`, and `*.ngrok.io`. Use `allowed_hosts` to add the host names or IP addresses that annotators type in the browser to reach the server, without URL schemes or ports. A name that starts with `*.` matches all subdomains.
 
 !!! warning
     If you bind to `0.0.0.0` (or any address that is not loopback) and do not give `allowed_hosts`, the server accepts every host and logs a warning. DNS rebinding protection is then off. Give `allowed_hosts` to turn it on.

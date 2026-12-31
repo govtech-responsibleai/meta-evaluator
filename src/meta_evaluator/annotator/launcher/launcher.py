@@ -21,7 +21,46 @@ _DEFAULT_HOST = "127.0.0.1"
 _NGROK_HOST = "127.0.0.1"
 _LOOPBACK_BIND_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _LOOPBACK_HOST_HEADERS = ("localhost", "127.0.0.1")
-_NGROK_HOST_HEADERS = ("*.ngrok-free.app", "*.ngrok.app", "*.ngrok.io")
+_NGROK_HOST_HEADERS = (
+    "*.ngrok-free.app",
+    "*.ngrok-free.dev",
+    "*.ngrok.app",
+    "*.ngrok.dev",
+    "*.ngrok.io",
+)
+
+
+def _validate_allowed_hosts(allowed_hosts: list[str] | None) -> list[str]:
+    """Validate and normalize allowed Host header entries.
+
+    Args:
+        allowed_hosts: Optional list of host names or IP addresses without
+            URL schemes or ports.
+
+    Returns:
+        list[str]: Cleaned allowed host entries.
+
+    Raises:
+        ValueError: If an entry is empty or includes a URL scheme or port.
+    """
+    if not allowed_hosts:
+        return []
+    cleaned: list[str] = []
+    for entry in allowed_hosts:
+        host = entry.strip()
+        if not host:
+            raise ValueError("allowed_hosts entries cannot be empty")
+        has_scheme = "://" in host
+        has_port = (
+            host.count(":") == 1 and host.rsplit(":", 1)[1].isdigit()
+        ) or "]:" in host
+        if has_scheme or has_port:
+            raise ValueError(
+                f"Invalid allowed_hosts entry {entry!r}: pass a host name or "
+                "IP address without a URL scheme or port"
+            )
+        cleaned.append(host)
+    return cleaned
 
 
 class AnnotationLauncher:
@@ -49,7 +88,8 @@ class AnnotationLauncher:
                 the server runs inside a Docker container. Ignored when the
                 server is exposed through ngrok, which always uses 127.0.0.1.
             allowed_hosts: Optional extra host names that the server accepts in
-                the Host header of a request. The server always accepts
+                the Host header of a request. Pass host names or IP addresses
+                without URL schemes or ports. The server always accepts
                 "localhost" and "127.0.0.1", and also the ngrok domains when
                 ngrok is used. A name can start with "*." to match all
                 subdomains. This protects the server against DNS rebinding.
@@ -61,7 +101,7 @@ class AnnotationLauncher:
         self.annotations_dir = annotations_dir
         self.port = port or _DEFAULT_PORT
         self.host = host or _DEFAULT_HOST
-        self.allowed_hosts = list(allowed_hosts) if allowed_hosts else []
+        self.allowed_hosts = _validate_allowed_hosts(allowed_hosts)
 
         os.makedirs(self.annotations_dir, exist_ok=True)
 

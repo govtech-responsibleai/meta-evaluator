@@ -690,11 +690,12 @@ class MetaEvaluator(JudgesMixin, ScoringMixin):
                 use_ngrok=True, because ngrok connects through 127.0.0.1.
             allowed_hosts: Optional extra host names that the server accepts in
                 the Host header of a request, for example
-                ["annotate.example.com"]. The server always accepts "localhost"
-                and "127.0.0.1", and also the ngrok domains when use_ngrok=True.
-                This protects the server against DNS rebinding. If host is not
-                a loopback address and this is not given, the server accepts
-                every host and logs a warning.
+                ["annotate.example.com"]. Pass host names or IP addresses
+                without URL schemes or ports. The server always accepts
+                "localhost" and "127.0.0.1", and also the ngrok domains when
+                use_ngrok=True. This protects the server against DNS rebinding.
+                If host is not a loopback address and this is not given, the
+                server accepts every host and logs a warning.
 
         Raises:
             EvalTaskNotFoundError: If the evaluation task is not set.
