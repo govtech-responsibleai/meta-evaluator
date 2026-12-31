@@ -1,11 +1,13 @@
 """Fixtures for Annotator testing."""
 
 import socket
+from collections.abc import Callable
 from unittest.mock import Mock
 
 import polars as pl
 import pytest
 
+from meta_evaluator.annotator.launcher import AnnotationLauncher
 from meta_evaluator.data import EvalData
 from meta_evaluator.eval_task import EvalTask
 from meta_evaluator.results import HumanAnnotationResultsBuilder
@@ -243,3 +245,27 @@ def mock_results_builder():
     mock_builder.completed_count = 0
     mock_builder._results = {}
     return mock_builder
+
+
+@pytest.fixture
+def make_launcher(
+    annotator_eval_task, annotator_eval_data, tmp_path
+) -> Callable[..., AnnotationLauncher]:
+    """Factory for AnnotationLauncher instances with test task and data.
+
+    Keyword arguments (for example host or allowed_hosts) go to the
+    AnnotationLauncher constructor.
+
+    Returns:
+        Callable[..., AnnotationLauncher]: A function that builds a launcher.
+    """
+
+    def _make(**kwargs) -> AnnotationLauncher:
+        return AnnotationLauncher(
+            eval_data=annotator_eval_data,
+            eval_task=annotator_eval_task,
+            annotations_dir=str(tmp_path / "annotations"),
+            **kwargs,
+        )
+
+    return _make

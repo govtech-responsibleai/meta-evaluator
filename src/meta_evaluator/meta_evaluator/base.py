@@ -674,6 +674,7 @@ class MetaEvaluator(JudgesMixin, ScoringMixin):
         use_ngrok: bool = False,
         traffic_policy_file: str | None = None,
         host: str | None = None,
+        allowed_hosts: list[str] | None = None,
     ) -> None:
         """Launch the annotation interface.
 
@@ -687,6 +688,14 @@ class MetaEvaluator(JudgesMixin, ScoringMixin):
                 to accept connections from other machines, for example when the
                 annotator runs inside a Docker container. Ignored when
                 use_ngrok=True, because ngrok connects through 127.0.0.1.
+            allowed_hosts: Optional extra host names that the server accepts in
+                the Host header of a request, for example
+                ["annotate.example.com"]. Pass host names or IP addresses
+                without URL schemes or ports. The server always accepts
+                "localhost" and "127.0.0.1", and also the ngrok domains when
+                use_ngrok=True. This protects the server against DNS rebinding.
+                If host is not a loopback address and this is not given, the
+                server accepts every host and logs a warning.
 
         Raises:
             EvalTaskNotFoundError: If the evaluation task is not set.
@@ -706,6 +715,7 @@ class MetaEvaluator(JudgesMixin, ScoringMixin):
             annotations_dir=str(self.paths.annotations),
             port=port,
             host=host,
+            allowed_hosts=allowed_hosts,
         )
 
         launcher.launch(use_ngrok=use_ngrok, traffic_policy_file=traffic_policy_file)

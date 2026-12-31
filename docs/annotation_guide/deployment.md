@@ -15,8 +15,21 @@ evaluator.launch_annotator(port=8000)  # Access at http://localhost:8000
 By default, the server binds to `127.0.0.1`, so only your own machine can connect. The annotation API has no authentication. To let other machines on your network connect, pass `host="0.0.0.0"`. Do this only on a network that you trust.
 
 ```python
-evaluator.launch_annotator(port=8000, host="0.0.0.0")
+evaluator.launch_annotator(
+    port=8000,
+    host="0.0.0.0",
+    allowed_hosts=["annotate.example.com", "192.168.1.20"],
+)
 ```
+
+### Host header check
+
+The server checks the `Host` header of each request. It refuses a request for an unknown host with HTTP 400. This stops DNS rebinding attacks, where a malicious web page makes your browser send requests to the annotation server.
+
+The server always accepts `localhost` and `127.0.0.1`. With `use_ngrok=True`, it also accepts `*.ngrok-free.app`, `*.ngrok-free.dev`, `*.ngrok.app`, `*.ngrok.dev`, and `*.ngrok.io`. Use `allowed_hosts` to add the host names or IP addresses that annotators type in the browser to reach the server, without URL schemes or ports. A name that starts with `*.` matches all subdomains.
+
+!!! warning
+    If you bind to `0.0.0.0` (or any address that is not loopback) and do not give `allowed_hosts`, the server accepts every host and logs a warning. DNS rebinding protection is then off. Give `allowed_hosts` to turn it on.
 
 ## Remote Access with ngrok
 Share your annotation interface with remote annotators via public URL.
@@ -105,16 +118,26 @@ Ensure you have downloaded the Docker templates above and are in the directory c
 
     Create your `run_annotation.py` script to load your task/data and launch the annotator. See the [Annotation Guide](annotation.md) on how to set up the script.
 
-    Inside a container, the annotator must listen on all interfaces, or the Docker port mapping cannot reach it. Pass `host="0.0.0.0"` to `launch_annotator`. The `Dockerfile`, `Dockerfile.airbase`, and `docker-compose.yml` templates set the `ANNOTATOR_HOST` environment variable to `0.0.0.0`, so your script can read it:
+    Inside a container, the annotator must listen on all interfaces, or the Docker port mapping cannot reach it. Pass `host="0.0.0.0"` to `launch_annotator`. The `Dockerfile`, `Dockerfile.airbase`, and `docker-compose.yml` templates set the `ANNOTATOR_HOST` environment variable to `0.0.0.0`, so your script can read it.
+
+    Also give `allowed_hosts`, so that the [Host header check](#host-header-check) stays on. The `docker-compose.yml` template has an optional `ANNOTATOR_ALLOWED_HOSTS` variable. It is a comma-separated list of host names, and your script can read it:
 
     ```python
     import os
 
+    allowed_hosts = [
+        h.strip()
+        for h in os.environ.get("ANNOTATOR_ALLOWED_HOSTS", "").split(",")
+        if h.strip()
+    ]
     evaluator.launch_annotator(
         port=int(os.environ.get("PORT", 8000)),
         host=os.environ.get("ANNOTATOR_HOST"),
+        allowed_hosts=allowed_hosts or None,
     )
     ```
+
+    The template sets `ANNOTATOR_ALLOWED_HOSTS` to `localhost` by default. This is enough when you open the interface at `http://localhost:8000`. If the variable is empty, the server accepts every host and logs a warning.
 
 2.  **Build and run:**
 
@@ -147,7 +170,7 @@ Ensure you have downloaded the Docker templates above and are in the directory c
 
 3.  **Prepare and upload your script and data:**
 
-    Create your `run_annotation.py` script to load your task/data and launch the annotator. See the [Annotation Guide](annotation.md) on how to set up the script. As for a local machine, pass `host="0.0.0.0"` (or `host=os.environ.get("ANNOTATOR_HOST")`) to `launch_annotator`, so that the container's port mapping can reach the server.
+    Create your `run_annotation.py` script to load your task/data and launch the annotator. See the [Annotation Guide](annotation.md) on how to set up the script. As for a local machine, pass `host="0.0.0.0"` (or `host=os.environ.get("ANNOTATOR_HOST")`) to `launch_annotator`, so that the container's port mapping can reach the server. Also pass `allowed_hosts` with the host name or IP address that annotators use to reach the server, for example `allowed_hosts=["server-ip"]`. You can set it with `ANNOTATOR_ALLOWED_HOSTS` in `docker-compose.yml`.
 
     ```bash
     scp run_annotation.py data.csv user@server-ip:~/workspace/
