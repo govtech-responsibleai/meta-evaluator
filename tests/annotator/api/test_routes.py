@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from meta_evaluator.annotator.api.app import create_app
 from meta_evaluator.annotator.api.routes import export as export_routes
+from meta_evaluator.annotator.api.state import SessionStore
 from meta_evaluator.data import EvalData
 from meta_evaluator.eval_task import EvalTask
 
@@ -102,6 +103,22 @@ class TestSessionRoutes:
         resp = client.post("/api/session", json={"annotator_name": bad_name})
         assert resp.status_code == 422
 
+    @pytest.mark.parametrize("name", ["a" * 90, "中" * 30], ids=["ascii", "chinese"])
+    def test_create_session_accepts_name_at_size_limit(self, client, name):
+        """A name of 90 UTF-8 bytes is accepted."""
+        resp = client.post("/api/session", json={"annotator_name": name})
+        assert resp.status_code == 200
+
+    @pytest.mark.parametrize("name", ["a" * 91, "中" * 31], ids=["ascii", "chinese"])
+    def test_create_session_name_over_size_limit(self, client, name):
+        """A name of more than 90 UTF-8 bytes returns 422 with a clear message."""
+        resp = client.post("/api/session", json={"annotator_name": name})
+        assert resp.status_code == 422
+        messages = [item["msg"] for item in resp.json()["detail"]]
+        assert messages == [
+            "Value error, Annotator name is too long. Use a shorter name."
+        ]
+
     def test_get_session(self, client):
         """GET /api/session/{run_id} returns session info."""
         create_resp = client.post("/api/session", json={"annotator_name": "Bob"})
@@ -114,6 +131,46 @@ class TestSessionRoutes:
         """Unknown run_id returns 404."""
         resp = client.get("/api/session/nonexistent")
         assert resp.status_code == 404
+
+    def test_create_session_returns_503_when_no_session_can_be_evicted(
+        self, eval_task, eval_data, tmp_path, monkeypatch
+    ):
+        """Full store with unflushable session returns 503."""
+        app = create_app(
+            eval_task=eval_task,
+            eval_data=eval_data,
+            annotations_dir=str(tmp_path / "annotations"),
+        )
+        store = SessionStore(
+            eval_task=eval_task,
+            eval_data=eval_data,
+            annotations_dir=str(tmp_path / "annotations"),
+            max_sessions=1,
+        )
+        app.state.store = store
+
+        def failing_auto_save(session):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(store, "_auto_save", failing_auto_save)
+        client = TestClient(app)
+
+        create_resp = client.post("/api/session", json={"annotator_name": "Alice"})
+        assert create_resp.status_code == 200
+        run_id = create_resp.json()["run_id"]
+        submit_resp = client.post(
+            "/api/annotations",
+            json={
+                "run_id": run_id,
+                "sample_index": 0,
+                "outcomes": {"sentiment": "positive", "quality": "high"},
+            },
+        )
+        assert submit_resp.status_code == 200
+
+        resp = client.post("/api/session", json={"annotator_name": "Bob"})
+        assert resp.status_code == 503
+        assert "Session limit" in resp.json()["detail"]
 
 
 class TestSampleRoutes:

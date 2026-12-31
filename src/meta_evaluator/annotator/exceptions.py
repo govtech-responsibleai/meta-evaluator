@@ -1,5 +1,7 @@
 """Custom exceptions for the annotator module."""
 
+from meta_evaluator.common.error_constants import ANNOTATOR_NAME_TOO_LONG_MSG
+
 
 class AnnotationError(Exception):
     """Base exception for all annotation-related errors."""
@@ -28,6 +30,25 @@ class NameValidationError(AnnotationError):
     def __init__(self):
         """Initialize the exception."""
         super().__init__("Missing annotator name")
+
+
+class AnnotatorNameTooLongError(AnnotationError):
+    """Exception raised when an annotator name is larger than the limit."""
+
+    def __init__(self):
+        """Initialize the exception."""
+        super().__init__(ANNOTATOR_NAME_TOO_LONG_MSG)
+
+
+class SessionLimitError(AnnotationError):
+    """Exception raised when no session can be evicted to make space."""
+
+    def __init__(self, max_sessions: int):
+        """Initialize the exception."""
+        super().__init__(
+            f"Session limit of {max_sessions} reached and no session can be "
+            "evicted safely. Try again later."
+        )
 
 
 class AnnotationValidationError(AnnotationError):

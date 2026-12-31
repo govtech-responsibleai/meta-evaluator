@@ -2,7 +2,7 @@
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Literal, cast
 
@@ -196,7 +196,7 @@ class HumanAnnotationResultsBuilder(BaseEvaluationResultsBuilder):
         run_id: str,
         annotator_id: str,
         task_schemas: Mapping[str, list[str] | MultiLabelSchema | None],
-        expected_ids: list[str | int],
+        expected_ids: Collection[str | int],
         required_tasks: list[str] | None = None,
         is_sampled_run: bool = False,
     ):
@@ -206,7 +206,8 @@ class HumanAnnotationResultsBuilder(BaseEvaluationResultsBuilder):
             run_id: Unique identifier for this evaluation run.
             annotator_id: ID of the human annotator.
             task_schemas: Dictionary mapping task names to their allowed outcome values.
-            expected_ids: List of expected original IDs.
+            expected_ids: Expected original IDs. A frozenset is kept as is,
+                so builders can share one set of IDs.
             required_tasks: List of task names that are required for success rows. If None, defaults to all tasks.
             is_sampled_run: True if input was sampled data.
         """

@@ -3,7 +3,7 @@
 import json
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Self, TypeVar
@@ -540,7 +540,7 @@ class BaseEvaluationResultsBuilder(ABC):
         run_id: str,
         evaluator_id: str,
         task_schemas: Mapping[str, list[str] | MultiLabelSchema | None],
-        expected_ids: list[str | int],
+        expected_ids: Collection[str | int],
         required_tasks: list[str] | None = None,
         is_sampled_run: bool = False,
     ):
@@ -550,7 +550,8 @@ class BaseEvaluationResultsBuilder(ABC):
             run_id: Unique identifier for this evaluation run.
             evaluator_id: ID of the evaluator (judge_id or annotator_id).
             task_schemas: Dictionary mapping task names to their allowed outcome values.
-            expected_ids: List of expected original IDs.
+            expected_ids: Expected original IDs. A frozenset is kept as is,
+                so builders can share one set of IDs.
             required_tasks: List of task names that are required for success rows. If None, defaults to all tasks.
             is_sampled_run: True if input was sampled data.
 
@@ -566,12 +567,13 @@ class BaseEvaluationResultsBuilder(ABC):
         self.is_sampled_run = is_sampled_run
         self._results: dict[str | int, BaseResultRow] = {}
 
-        # Validate and convert expected_ids to set for O(1) lookup
+        # Validate and convert expected_ids to a frozenset for O(1) lookup.
+        # frozenset() returns a frozenset input unchanged, so callers can share it.
         if len(expected_ids) == 0:
             raise BuilderInitializationError(
                 "expected_ids cannot be empty. Input a list of expected IDs for your evaluation run."
             )
-        self._expected_ids = set(expected_ids)
+        self._expected_ids = frozenset(expected_ids)
 
     def _validate_and_store(self, result_row: BaseResultRow) -> None:
         """Validate and store a result row.

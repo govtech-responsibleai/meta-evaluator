@@ -6,6 +6,10 @@ from meta_evaluator.annotator.api.schemas import (
     CreateSessionRequest,
     CreateSessionResponse,
 )
+from meta_evaluator.annotator.exceptions import (
+    AnnotatorNameTooLongError,
+    SessionLimitError,
+)
 
 router = APIRouter()
 
@@ -24,13 +28,16 @@ def create_session(
         CreateSessionResponse: Session info.
 
     Raises:
-        HTTPException: 422 if name is invalid.
+        HTTPException: 422 if name is invalid. 503 if the session limit is
+            reached and no session can be evicted safely.
     """
     store = request.app.state.store
     try:
         return store.create_session(body.annotator_name)
-    except ValueError as e:
+    except (ValueError, AnnotatorNameTooLongError) as e:
         raise HTTPException(status_code=422, detail=str(e))
+    except SessionLimitError as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
 
 @router.get("/session/{run_id}", response_model=CreateSessionResponse)

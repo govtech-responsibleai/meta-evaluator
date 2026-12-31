@@ -2,7 +2,28 @@
 
 from pydantic import BaseModel, Field, field_validator
 
+from meta_evaluator.common.error_constants import ANNOTATOR_NAME_TOO_LONG_MSG
 from meta_evaluator.eval_task import MultiLabelSchema
+
+# Maximum size of an annotator name, in UTF-8 bytes. The auto-save file name
+# holds the name and the annotator ID made from it. The ID is at most the name
+# size plus a 5-byte "user_" prefix, and the fixed parts are 63 bytes. So the
+# longest file name is 90 + 95 + 63 = 248 bytes, which is in the 255-byte file
+# name limit of common file systems.
+MAX_ANNOTATOR_NAME_BYTES = 90
+
+
+def is_annotator_name_too_long(annotator_name: str) -> bool:
+    """Check if an annotator name is larger than MAX_ANNOTATOR_NAME_BYTES.
+
+    Args:
+        annotator_name: Annotator name to check.
+
+    Returns:
+        bool: True if the UTF-8 encoded name is larger than the limit.
+    """
+    encoded = annotator_name.encode("utf-8", errors="surrogatepass")
+    return len(encoded) > MAX_ANNOTATOR_NAME_BYTES
 
 
 class CreateSessionRequest(BaseModel):
@@ -13,7 +34,7 @@ class CreateSessionRequest(BaseModel):
     @field_validator("annotator_name")
     @classmethod
     def validate_annotator_name(cls, value: str) -> str:
-        """Reject empty names and names with path separators or NUL bytes.
+        """Reject empty, too long, and path-unsafe names.
 
         Args:
             value: Requested annotator name.
@@ -22,10 +43,13 @@ class CreateSessionRequest(BaseModel):
             str: Validated annotator name.
 
         Raises:
-            ValueError: If value is blank or contains forward slashes, backslashes, or NUL bytes.
+            ValueError: If value is blank, larger than MAX_ANNOTATOR_NAME_BYTES
+                in UTF-8, or contains forward slashes, backslashes, or NUL bytes.
         """
         if not value or not value.strip():
             raise ValueError("Annotator name cannot be empty")
+        if is_annotator_name_too_long(value):
+            raise ValueError(ANNOTATOR_NAME_TOO_LONG_MSG)
         if "/" in value or "\\" in value or "\x00" in value:
             raise ValueError(
                 "Annotator name cannot contain path separators or NUL bytes"
